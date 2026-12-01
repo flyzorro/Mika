@@ -4,6 +4,8 @@ package com.wangzan101.mika.core.screen.user
  * 用户主屏(不是 Mika 的虚拟屏)此刻的样子:前台是哪个 App、能不能截一张画面。
  */
 interface MainScreenPort {
+    /** JJ 看屏诊断记录目录；不可用时不保存。 */
+    fun jjDumpDirectory(): java.io.File? = null
     /**
      * 开始看屏:同一时间只允许一个看屏,已被占着时返回 false(调用方报 busy)。
      * 成功时由实现把悬浮胶囊挪到不挡牌桌的位置,结束由 [endWatch] 还原。

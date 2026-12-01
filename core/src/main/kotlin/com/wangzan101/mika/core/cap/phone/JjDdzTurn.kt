@@ -411,27 +411,8 @@ internal object JjDdzTurn {
             }
             val tracker = s.tracker!!
             val decisionAt = PhoneDdzTurn.clock()
-            val settleExpired = view.phase.mine() && !s.acted && s.settleSince != 0L && decisionAt - s.settleSince >= SETTLE_MS
-            val before = tracker.history.size
             val counts = if (tracker.landlord != null && tracker.broken == null) trackerCounts() else null
-            observe(s, table, view, settleExpired, counts)
-            // 刚补记的牌后面可能还有一家要确认，留出读稳那一手的时间。
-            if (settleExpired && !tracker.ready() && tracker.history.asSequence().drop(before).any { DdzCards.UNKNOWN in it }) {
-                s.settleSince = decisionAt
-            }
-            // 出牌时(轮到谁出看得出来):左右谁穿红衣谁是地主,都不是就是我
-            if (view.phase == DdzPhase.Lead || view.phase == DdzPhase.Follow || view.turn == DdzSeat.Left || view.turn == DdzSeat.Right) {
-                val lord = view.redLord ?: DdzSeat.Me
-                s.lordFrames = if (lord == s.lordSeen) s.lordFrames + 1 else 1
-                s.lordSeen = lord
-                val playing = tracker.landlord != null || view.phase == DdzPhase.Lead || view.phase == DdzPhase.Follow
-                val stableFrames = if (lord == DdzSeat.Me) ME_LORD_FRAMES else LORD_FRAMES
-                if (playing && s.lordFrames >= stableFrames) s.handLog?.stableLandlord = lord
-            }
-            if (tracker.broken != null && !s.brokenLogged) {
-                s.brokenLogged = true
-                trace(s, "broken trace=${tracker.trace.joinToString(" | ")}")
-            }
+            observeFrame(s, table, view, decisionAt, counts)
             if (view.phase.mine() && !s.acted) {
                 s.state = if (view.phase == DdzPhase.Call) DdzSessionState.Calling else DdzSessionState.Playing
                 if (decide(ctx, s, view, table, frame.width, decisionAt)) {
@@ -470,6 +451,32 @@ internal object JjDdzTurn {
     }
 
     private fun DdzPhase.mine() = this == DdzPhase.Call || this == DdzPhase.Lead || this == DdzPhase.Follow
+
+    /** 逐帧记牌、底牌与地主校验，供自动打法和主屏提示共用。 */
+    internal fun observeFrame(s: Session, table: JjTable, view: JjView, decisionAt: Long, counts: Map<DdzSide, Int>?) {
+        val tracker = s.tracker ?: return
+        val settleExpired = view.phase.mine() && !s.acted && s.settleSince != 0L && decisionAt - s.settleSince >= SETTLE_MS
+        val before = tracker.history.size
+        observe(s, table, view, settleExpired, counts)
+        if (settleExpired && !tracker.ready() && tracker.history.asSequence().drop(before).any { DdzCards.UNKNOWN in it }) {
+            s.settleSince = decisionAt
+        }
+        if (view.phase == DdzPhase.Lead || view.phase == DdzPhase.Follow || view.turn == DdzSeat.Left || view.turn == DdzSeat.Right) {
+            val lord = view.redLord ?: DdzSeat.Me
+            s.lordFrames = if (lord == s.lordSeen) s.lordFrames + 1 else 1
+            s.lordSeen = lord
+            val playing = tracker.landlord != null || view.phase == DdzPhase.Lead || view.phase == DdzPhase.Follow
+            val stableFrames = if (lord == DdzSeat.Me) ME_LORD_FRAMES else LORD_FRAMES
+            if (playing && s.lordFrames >= stableFrames) s.handLog?.stableLandlord = lord
+        }
+        if (tracker.broken != null && !s.brokenLogged) {
+            s.brokenLogged = true
+            trace(s, "broken trace=${tracker.trace.joinToString(" | ")}")
+        }
+    }
+
+    internal fun stableLord(s: Session): DdzSeat? =
+        s.lordSeen?.takeIf { s.lordFrames >= if (it == DdzSeat.Me) ME_LORD_FRAMES else LORD_FRAMES }
 
     private fun Session.resetTurnReads() {
         opponentTrick = null
@@ -758,7 +765,7 @@ internal object JjDdzTurn {
     }
 
     /** 看到新发的 17 张从头记;轮到我出牌时才第一次看到手牌(张数不对)是中途进来的,这一手只按规则打完。 */
-    private fun newHand(s: Session, table: JjTable) {
+    internal fun newHand(s: Session, table: JjTable) {
         val previousBottom = (s.tracker ?: s.closed)?.bottom
         if (previousBottom?.size == 3 && s.bottomCenters.size == 3) {
             s.staleBottom = BottomRow(s.bottomCenters, previousBottom)
@@ -836,7 +843,7 @@ internal object JjDdzTurn {
         if (tracker.broken == null && s.expectedHand?.sorted()?.let { it != hand.sorted() } == true) tracker.fail(DdzSessionReason.HAND_DRIFT)
         // 记牌认的地主和衣服对不上(真机 19:02:两家几乎同时亮出长顺子,认成了先出的是左家,一直在压队友):不能再问 DouZero
         // 「我是地主」是推出来的(左右都没红衣):特效挡住人物时也会这样,要看得更久
-        val lord = s.lordSeen?.takeIf { s.lordFrames >= if (it == DdzSeat.Me) ME_LORD_FRAMES else LORD_FRAMES }
+        val lord = stableLord(s)
         if (tracker.broken == null && lord != null && tracker.landlord != null && tracker.landlord != lord) {
             trace(s, "landlord_mismatch tracker=${tracker.landlord} costume=$lord")
             tracker.fail("landlord_mismatch")
@@ -1138,14 +1145,15 @@ internal object JjDdzTurn {
         return null
     }
 
+    internal fun adviceBody(tracker: DdzTracker, hand: List<String>): String = buildJsonObject {
+        put("seat", tracker.seat())
+        put("hand", JsonArray(hand.map(::JsonPrimitive)))
+        put("bottom", JsonArray(tracker.jjAdvisoryBottom(hand).map(::JsonPrimitive)))
+        put("history", JsonArray(tracker.history.map { m -> JsonArray(m.map(::JsonPrimitive)) }))
+    }.toString()
+
     private suspend fun askDouZero(s: Session, tracker: DdzTracker, hand: List<String>): List<String>? {
-        val body = buildJsonObject {
-            put("seat", tracker.seat())
-            put("hand", JsonArray(hand.map(::JsonPrimitive)))
-            put("bottom", JsonArray(tracker.jjAdvisoryBottom(hand).map(::JsonPrimitive)))
-            put("history", JsonArray(tracker.history.map { m -> JsonArray(m.map(::JsonPrimitive)) }))
-        }.toString()
-        val reply = PhoneDdzTurn.advise(s.advisor, body)
+        val reply = PhoneDdzTurn.advise(s.advisor, adviceBody(tracker, hand))
             .also { s.handLog?.advisorReply(it != null) }
             ?.let { runCatching { kotlinx.serialization.json.Json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
         if (reply == null) {

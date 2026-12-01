@@ -30,21 +30,21 @@ internal object JjDdzHint : PhoneTool {
         val hud = ctx.config.hintHud ?: return fail("screen_unavailable", "Hint capsule is unavailable.")
         if (!main.beginWatch()) return ToolExecution(okObj { put("stopped", "busy") })
         var cancelled = false
+        val session = JjDdzTurn.Session(advisor, Int.MAX_VALUE, dumpDirectory = main::jjDumpDirectory)
         try {
-            var tracker = DdzTracker()
-            var bidHand: List<String>? = null
-            var lastHand: List<String>? = null
             var myTurnHand: List<String>? = null
+            var myTurnPhase: DdzPhase? = null
             var flashed = false
             var unreadableFlashed = false
             var bidFlashed = false
+            var sawCall = false
+            var incompleteFlashed = false
+            var closedSawCall = false
+            var closedIncompleteFlashed = false
             var hints = 0
             var cardFailures = 0
             var adviceFailures = 0
             var noFrame = 0
-            var lastKey: Triple<DdzPhase, DdzSeat?, Boolean>? = null
-            var table: JjTable? = null
-            var handPixels: Int? = null
             var seen = false
             var lastSeen = clock()
             val started = clock()
@@ -57,7 +57,6 @@ internal object JjDdzHint : PhoneTool {
                     if (main.capture(JjDdzScreen.PACKAGE, JjDdzScreen.ROWS) == MainScreenPort.Capture.Unavailable) {
                         reason = "screen_unavailable"; break
                     }
-                    lastKey = null
                     flashed = false
                     unreadableFlashed = false
                     if (waitOrSteer { delay(500) } == null) { reason = "new_message"; break }
@@ -70,7 +69,6 @@ internal object JjDdzHint : PhoneTool {
                     MainScreenPort.Capture.Unavailable -> { reason = "screen_unavailable"; break }
                     MainScreenPort.Capture.Portrait -> {
                         noFrame = 0
-                        lastKey = null
                         flashed = false
                         unreadableFlashed = false
                         if (waitOrSteer { delay((300L - (clock() - now)).coerceAtLeast(0)) } == null) { reason = "new_message"; break }
@@ -86,55 +84,104 @@ internal object JjDdzHint : PhoneTool {
                 if (frame == null) { reason = "screen_unavailable"; break }
                 if (main.foreground() != JjDdzScreen.PACKAGE) continue
                 val view = JjDdzScreen.read(frame)
+                val previousPhase = session.lastPhase
+                session.lastPhase = view.phase
+                session.rememberShot(shot.jpeg)
+                val cards = detect(advisor, shot.jpeg)
+                if (cards == null) {
+                    session.handLog?.failure("cards_error")
+                    if (view.turn == DdzSeat.Me && !flashed && !unreadableFlashed) unreadableFlashed = hud.flash("认不出")
+                    if (++cardFailures >= 10) { reason = "service_down"; break }
+                    if (waitOrSteer { delay((300L - (clock() - now)).coerceAtLeast(0)) } == null) { reason = "new_message"; break }
+                    continue
+                }
+                cardFailures = 0
+                noFrame = 0
+                val current = JjCards.table(cards, frame.width)
+                val hand = current.handRanks
                 if (view.turn != DdzSeat.Me) { flashed = false; unreadableFlashed = false }
-                val key = Triple(view.phase, view.turn, view.onlyPass)
-                val pixels = handPixels(frame)
-                val needsHint = if (view.phase == DdzPhase.Call) !bidFlashed else !flashed
-                // 手牌底缘变化可能是两家瞬间过牌后又轮到我；静止画面不送 /cards。
-                val handChanged = view.turn == DdzSeat.Me && (flashed || view.phase == DdzPhase.Call && bidFlashed) &&
-                    handPixels != null && pixels != handPixels
-                if (table == null || key != lastKey || view.turn == DdzSeat.Me && needsHint || handChanged) {
-                    val cards = detect(advisor, shot.jpeg)
-                    if (cards == null) {
-                        if (view.turn == DdzSeat.Me && !flashed && !unreadableFlashed) unreadableFlashed = hud.flash("认不出")
-                        if (++cardFailures >= 10) { reason = "service_down"; break }
+                if (view.phase != DdzPhase.Call && view.phase != DdzPhase.Lead && view.phase != DdzPhase.Follow) session.acted = false
+                if (view.turn == DdzSeat.Left || view.turn == DdzSeat.Right) session.settleSince = 0
+                if (hand.isEmpty()) {
+                    if (view.turn == DdzSeat.Me && !unreadableFlashed) unreadableFlashed = hud.flash("认不出")
+                    JjDdzTurn.observeClearedTable(session, current, view, JjDdzScreen.counts(frame, includeZero = false), JjDdzScreen.explosion(frame))
+                    if (++session.noHand == 6 && session.tracker != null) {
+                        session.closed = session.tracker
+                        session.closedHand = session.lastRanks
+                        closedSawCall = sawCall
+                        closedIncompleteFlashed = incompleteFlashed
+                        sawCall = false
+                        incompleteFlashed = false
+                        session.tracker = null
+                        session.finishLog("hand_gap")
+                    }
+                    if (waitOrSteer { delay((300L - (clock() - now)).coerceAtLeast(0)) } == null) { reason = "new_message"; break }
+                    continue
+                }
+                if (session.tracker == null) {
+                    val back = session.closed?.takeIf { hand.size != 17 && !current.handUnsure && hand.sorted() == session.closedHand?.sorted() }
+                    if (back != null) {
+                        session.tracker = back
+                        sawCall = closedSawCall
+                        incompleteFlashed = closedIncompleteFlashed
+                    }
+                    else if (hand.size == 17 || view.phase == DdzPhase.Lead || view.phase == DdzPhase.Follow ||
+                        DdzSide.entries.any { current.seen(it) is DdzSeen.Cards }) {
+                        JjDdzTurn.newHand(session, current)
+                    }
+                    else {
                         if (waitOrSteer { delay((300L - (clock() - now)).coerceAtLeast(0)) } == null) { reason = "new_message"; break }
                         continue
                     }
-                    cardFailures = 0
-                    table = JjCards.table(cards, frame.width)
-                    lastKey = key
-                    handPixels = pixels
-                }
-                noFrame = 0
-                val current = table ?: continue
-                val hand = current.handRanks
-                if (view.phase == DdzPhase.Call && hand.size == 17 && !current.handUnsure && bidHand != null && hand.sorted() != bidHand) {
-                    tracker = DdzTracker()
+                    session.closed = null
+                    session.closedHand = null
+                    session.bid = false
                     bidFlashed = false
-                    flashed = false
+                }
+                session.noHand = 0
+                if (view.phase == DdzPhase.Call &&
+                    ((!sawCall && (session.tracker?.broken != null || session.lastRanks != null)) ||
+                        (previousPhase != DdzPhase.Call && session.tracker?.broken != null))) {
+                    JjDdzTurn.newHand(session, current)
+                    session.lastRanks = null
                     myTurnHand = null
-                    bidHand = null
+                    bidFlashed = false
+                    incompleteFlashed = false
                 }
+                if (view.phase == DdzPhase.Call) sawCall = true
+                if (view.phase == DdzPhase.Call && bidFlashed && hand.size == 17 && !current.handUnsure && session.bidHand != null && hand.sorted() != session.bidHand) {
+                    JjDdzTurn.newHand(session, current)
+                    bidFlashed = false
+                    incompleteFlashed = false
+                    myTurnHand = null
+                }
+                val activeTracker = session.tracker!!
                 if (view.phase != DdzPhase.Call) {
-                    val old = myTurnHand
-                    if (old != null && view.turn == DdzSeat.Me && !current.handUnsure && validHand(hand) && hand.size < old.size) {
-                        tracker.fail("hand_drift")
-                        flashed = false
-                        myTurnHand = null
+                    val playing = view.phase == DdzPhase.Lead || view.phase == DdzPhase.Follow ||
+                        DdzSide.entries.any { current.seen(it) is DdzSeen.Cards }
+                    if (!sawCall && playing) activeTracker.fail(DdzSessionReason.JOINED_MID_GAME)
+                    val previous = myTurnHand
+                    if (previous != null && !current.handUnsure && validHand(hand)) {
+                        val remaining = hand.toMutableList()
+                        val played = previous.filter { if (it in remaining) { remaining.remove(it); false } else true }
+                        val confirmedPass = view.turn != DdzSeat.Me && current.mine == DdzSeen.Pass && myTurnPhase == DdzPhase.Follow
+                        if (played.isNotEmpty() || confirmedPass) {
+                            if (remaining.isNotEmpty() || !activeTracker.ready()) activeTracker.fail("hand_drift")
+                            else activeTracker.mine(played, hand)
+                            session.expectedHand = hand.toList()
+                            session.acted = true
+                            myTurnHand = null
+                            flashed = false
+                        }
                     }
-                    if (old != null && view.turn != DdzSeat.Me && hand.isNotEmpty() && !current.handUnsure) {
-                        val rest = hand.toMutableList()
-                        val played = old.filter { if (it in rest) { rest.remove(it); false } else true }
-                        if (rest.isNotEmpty()) tracker.fail("hand_drift")
-                        else if (tracker.ready()) tracker.mine(played, hand)
-                        myTurnHand = null
-                    }
-                    tracker.observe(view.turn, { current.seen(it) }, { current.bottom },
-                        leadingWith20 = view.phase == DdzPhase.Lead && hand.size == 20,
-                        leading = view.phase == DdzPhase.Lead, hand = { hand.takeUnless { current.handUnsure } })
+                    if (!current.handUnsure) session.lastRanks = hand.toList()
+                    if (view.phase != DdzPhase.Result) session.handLog?.tableShot = shot.jpeg
+                    JjDdzTurn.observeFrame(session, current, view, clock(), JjDdzScreen.counts(frame, includeZero = false))
                 }
-                if (view.turn == DdzSeat.Me) {
+                if (activeTracker.broken != null && !incompleteFlashed) {
+                    incompleteFlashed = hud.flash("下一局开始提示")
+                }
+                if (view.turn == DdzSeat.Me && (view.phase == DdzPhase.Call || activeTracker.broken == null)) {
                     if (current.handUnsure || !validHand(hand) || (view.phase == DdzPhase.Call && hand.size != 17)) {
                         if (!flashed && !unreadableFlashed) unreadableFlashed = hud.flash("认不出")
                     } else if (view.phase == DdzPhase.Call && !bidFlashed) {
@@ -144,39 +191,61 @@ internal object JjDdzHint : PhoneTool {
                         } else {
                             adviceFailures = 0
                             val level = advice.level.takeIf { v -> v > 0 && view.buttons.any { JjDdzScreen.callLevel(it, frame.width) == v && it.color == JjColor.Yellow } } ?: 0
-                            if (hud.flash(if (level == 0) "不叫" else "叫 $level 分")) { bidFlashed = true; bidHand = hand.sorted(); hints++ }
+                            if (hud.flash(if (level == 0) "不叫" else "叫 $level 分")) {
+                                bidFlashed = true; session.bid = true; session.bidHand = hand.sorted(); hints++
+                            }
                         }
-                    } else if (view.phase in listOf(DdzPhase.Lead, DdzPhase.Follow) && !flashed) {
-                        if (lastHand != null && hand.size > lastHand!!.size && hand.size != 20) tracker.fail("hand_drift")
-                        if (tracker.ready()) tracker.checkJjDecision(hand, leading = view.phase == DdzPhase.Lead)
-                        val approximate = tracker.broken != null || !tracker.ready()
-                        val play = if (view.onlyPass) emptyList() else if (tracker.landlord != null) {
-                            val body = buildJsonObject {
-                                put("seat", tracker.seat())
-                                put("hand", JsonArray(hand.map(::JsonPrimitive)))
-                                put("bottom", JsonArray(tracker.jjAdvisoryBottom(hand).map(::JsonPrimitive)))
-                                put("history", JsonArray(tracker.history.map { JsonArray(it.map(::JsonPrimitive)) }))
-                            }.toString()
-                            val reply = advise(advisor, body)
-                            val root = reply?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
-                            val result = (root?.get("play") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                            if (reply == null) adviceFailures++ else adviceFailures = 0
-                            result ?: if (approximate) fallback(view, current) else null
-                        } else fallback(view, current)
-                        if (adviceFailures >= 10) { reason = "service_down"; break }
-                        if (play == null || (view.phase == DdzPhase.Lead && play.isEmpty()) || !validPlay(hand, play)) {
-                            if (!unreadableFlashed) unreadableFlashed = hud.flash("认不出")
+                    } else if (view.phase in listOf(DdzPhase.Lead, DdzPhase.Follow) && !flashed && activeTracker.broken == null) {
+                        if (myTurnHand == null) { myTurnHand = hand.toList(); myTurnPhase = view.phase }
+                        val lord = JjDdzTurn.stableLord(session)
+                        if (lord != null && activeTracker.landlord != null && lord != activeTracker.landlord) activeTracker.fail("landlord_mismatch")
+                        if (activeTracker.ready()) activeTracker.checkJjDecision(hand, leading = view.phase == DdzPhase.Lead)
+                        if (activeTracker.broken != null) {
+                            if (!incompleteFlashed) incompleteFlashed = hud.flash("下一局开始提示")
+                        } else if (!activeTracker.ready()) {
+                            if (session.settleSince == 0L) session.settleSince = clock()
+                            if (clock() - session.settleSince >= 4_000L) {
+                                activeTracker.fail("history_not_ready")
+                                if (!incompleteFlashed) incompleteFlashed = hud.flash("下一局开始提示")
+                            }
+                        } else if (view.onlyPass) {
+                            session.settleSince = 0
+                            if (hud.flash("不出")) {
+                                session.opponentPlaysAtAction = DdzSide.entries.associateWith { side ->
+                                    current.opponentBoxes(side).map { it.rank }.filter { it != "PASS" }.sorted()
+                                }
+                                flashed = true; hints++
+                            }
                         } else {
-                            val text = if (play.isEmpty()) "不出" else "出 ${play.joinToString("") { when (it) { "SJ" -> "小王"; "BJ" -> "大王"; else -> it } }}"
-                            if (hud.flash((if (approximate) "≈" else "") + text)) {
-                                hints++
-                                flashed = true
-                                myTurnHand = hand.toList()
+                            session.settleSince = 0
+                            val body = JjDdzTurn.adviceBody(activeTracker, hand)
+                            println("JJTRACE hint seat=${activeTracker.seat()} history=${activeTracker.history} hand=$hand")
+                            val reply = advise(advisor, body)
+                            session.handLog?.advisorReply(reply != null)
+                            if (reply == null) adviceFailures++ else adviceFailures = 0
+                            if (adviceFailures >= 10) { reason = "service_down"; break }
+                            val root = reply?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+                            val error = (root?.get("error") as? JsonPrimitive)?.contentOrNull
+                            if (error != null) {
+                                activeTracker.fail("douzero_$error")
+                                if (!incompleteFlashed) incompleteFlashed = hud.flash("下一局开始提示")
+                            }
+                            val play = (root?.get("play") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                            if (error != null) Unit
+                            else if (play == null || view.phase == DdzPhase.Lead && play.isEmpty() || !validPlay(hand, play)) {
+                                if (!unreadableFlashed) unreadableFlashed = hud.flash("认不出")
+                            } else {
+                                val text = if (play.isEmpty()) "不出" else "出 ${play.joinToString("") { when (it) { "SJ" -> "小王"; "BJ" -> "大王"; else -> it } }}"
+                                if (hud.flash(text)) {
+                                    session.opponentPlaysAtAction = DdzSide.entries.associateWith { side ->
+                                        current.opponentBoxes(side).map { it.rank }.filter { it != "PASS" }.sorted()
+                                    }
+                                    hints++; flashed = true
+                                }
                             }
                         }
                     }
                 }
-                if (hand.isNotEmpty() && !current.handUnsure) lastHand = hand.toList()
                 if (waitOrSteer { delay((300L - (clock() - now)).coerceAtLeast(0)) } == null) { reason = "new_message"; break }
             }
             return ToolExecution(okObj {
@@ -189,23 +258,10 @@ internal object JjDdzHint : PhoneTool {
         } finally {
             withContext(NonCancellable) {
                 if (cancelled) runCatching { hud.flash("斗地主提示已停止") }
+                session.finishLog("hint_stopped")
                 main.endWatch()
             }
         }
-    }
-
-    /** 手牌底缘的明暗指纹，变化时才重新认牌核对张数。 */
-    private fun handPixels(frame: com.wangzan101.mika.core.screen.uistate.RawFrame): Int? {
-        val row = frame.row(1050) ?: return null
-        var hash = 1
-        for (x in row.indices step 8) {
-            val p = row[x]
-            val r = p shr 16 and 255
-            val g = p shr 8 and 255
-            val b = p and 255
-            hash = 31 * hash + if (r in 155..220 && r - g in -5..16 && r - b in -5..22) 1 else 0
-        }
-        return hash
     }
 
     private fun validHand(hand: List<String>): Boolean = hand.isNotEmpty() && hand.size <= 20 &&
@@ -215,14 +271,4 @@ internal object JjDdzHint : PhoneTool {
         (play.isEmpty() || DdzSnapshotRecovery.classify(play) != null) &&
             play.groupingBy { it }.eachCount().all { (rank, count) -> hand.count { it == rank } >= count }
 
-    private fun fallback(view: JjView, table: JjTable): List<String>? {
-        if (view.phase == DdzPhase.Lead) {
-            val groups = table.handRanks.groupingBy { it }.eachCount()
-            val rank = DdzCards.RANKS.firstOrNull { (groups[it] ?: 0) in 2..3 }
-                ?: DdzCards.RANKS.firstOrNull { (groups[it] ?: 0) > 0 } ?: return null
-            return List(groups.getValue(rank)) { rank }
-        }
-        val visible = (table.left as? DdzSeen.Cards) ?: (table.right as? DdzSeen.Cards)
-        return visible?.ranks?.let { JjCards.smallestOvercall(table, it) ?: emptyList() }
-    }
 }

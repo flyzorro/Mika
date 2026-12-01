@@ -37,6 +37,7 @@ class MainScreenWatchPort(
     private val helper: HelperHub,
     private val capsule: () -> CapsuleController?,
 ) : MainScreenPort, HintHud {
+    override fun jjDumpDirectory() = context.getExternalFilesDir(null)?.resolve("jjdump")
     /** 上一次截图开始(或拿到图)的时刻;两张之间至少隔 [SHOT_INTERVAL_MS]。 */
     @Volatile private var lastShotAt = 0L
 

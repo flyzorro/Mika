@@ -18,6 +18,65 @@ import org.junit.Test
 import javax.imageio.ImageIO
 
 class JjDdzHintTest {
+    @Test fun joiningMidgameWaitsForNextDealWithoutAdvice() = runTest {
+        assertEquals(listOf("下一局开始提示"), watchFrames(listOf("lead", "lead", "lead")))
+    }
+
+    @Test fun nextDealResumesBiddingAfterJoiningMidgame() = runTest {
+        assertEquals(listOf("下一局开始提示", "不叫"), watchFrames(listOf("lead", "lead", "call_beach", "call_beach")))
+    }
+
+    @Test fun unresolvedHistoryWaitsForNextDealOnce() = runTest {
+        assertEquals(listOf("不叫", "下一局开始提示", "不叫"),
+            watchFrames(listOf("call_beach") + List(20) { "follow" } + listOf("call_beach")))
+    }
+
+    @Test fun farmerAdviceUsesObservedLandlordAndHistory() = runTest {
+        fun load(name: String): RawFrame {
+            val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/$name.jpg")!!)
+            return RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
+        }
+        val frames = listOf(load("call_beach")) + List(5) { load("left_turn") } + List(8) { load("follow") }
+        var index = 0
+        var front = true
+        val main = object : MainScreenPort {
+            override suspend fun beginWatch() = true
+            override suspend fun endWatch() = Unit
+            override suspend fun foreground() = if (front) "cn.jj" else "other"
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = MainScreenPort.Capture.Skip
+            override suspend fun capture(packageName: String, rows: List<Int>): MainScreenPort.Capture {
+                if (index >= frames.size) { front = false; return MainScreenPort.Capture.Skip }
+                return MainScreenPort.Capture.Ok(byteArrayOf(index.toByte()), frames[index++])
+            }
+        }
+        val hud = object : HintHud {
+            override val showing = true
+            override suspend fun flash(text: String, ms: Long) = true
+        }
+        val oldDetect = JjDdzHint.detect
+        val oldBid = JjDdzHint.bid
+        val oldAdvise = JjDdzHint.advise
+        val oldClock = JjDdzHint.clock
+        val oldTurnClock = PhoneDdzTurn.clock
+        val requests = mutableListOf<String>()
+        try {
+            JjDdzHint.clock = { testScheduler.currentTime + 1 }
+            PhoneDdzTurn.clock = { testScheduler.currentTime + 1 }
+            val replay = javaClass.getResourceAsStream("/ddz-jj/replay-bottom-1800.tsv")!!.bufferedReader().use { it.readLines() }
+            val hand = JjCards.parse(replay[1])!!
+            val plays = replay.drop(2).filter { it.startsWith("36718\t") }.single().substringAfterLast('\t').let { JjCards.parse(it)!! }
+            JjDdzHint.detect = { _, jpeg -> if (jpeg.single().toInt() == 0) hand else hand + plays }
+            JjDdzHint.bid = { _, _ -> PhoneDdzTurn.BidAdvice(0) }
+            JjDdzHint.advise = { _, body -> requests += body; """{"play":[]}""" }
+            JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
+                toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
+            assertEquals("landlord_up", Json.parseToJsonElement(requests.first()).jsonObject["seat"].toString().trim('"'))
+            assertEquals("[[\"3\",\"3\"],[]]", Json.parseToJsonElement(requests.first()).jsonObject["history"].toString())
+        } finally {
+            JjDdzHint.detect = oldDetect; JjDdzHint.bid = oldBid; JjDdzHint.advise = oldAdvise
+            JjDdzHint.clock = oldClock; PhoneDdzTurn.clock = oldTurnClock
+        }
+    }
     @Test fun portraitLobbyCanRemainForSixtyFrames() = runTest {
         var captures = 0
         val main = object : MainScreenPort {
@@ -47,7 +106,7 @@ class JjDdzHintTest {
         } finally { JjDdzHint.clock = oldClock; JjDdzHint.detect = oldDetect }
     }
 
-    @Test fun stableTurnCapturesOncePerFrameWithoutRepeatedCardRequests() = runTest {
+    @Test fun stableTurnRecognizesEveryCapturedFrame() = runTest {
         val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/lead.jpg")!!)
         val frame = RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
         var reads = 0
@@ -73,8 +132,10 @@ class JjDdzHintTest {
         }
         val oldDetect = JjDdzHint.detect
         val oldClock = JjDdzHint.clock
+        val oldBid = JjDdzHint.bid
         try {
             JjDdzHint.clock = { testScheduler.currentTime }
+            JjDdzHint.bid = { _, _ -> PhoneDdzTurn.BidAdvice(0) }
             JjDdzHint.detect = { _, _ ->
                 detects++
                 (0 until 17).map { i -> JjCard(DdzCards.RANKS[i / 2], 100.0 + i * 45, 770.0, 130.0 + i * 45, 850.0, 0.99) }
@@ -82,9 +143,9 @@ class JjDdzHintTest {
             JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
                 toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
             assertEquals(6, reads)
-            assertEquals(1, detects)
+            assertEquals(5, detects)
             assertEquals(listOf(300L, 300L, 300L, 300L, 300L), capturedAt.zipWithNext { a, b -> b - a })
-        } finally { JjDdzHint.detect = oldDetect; JjDdzHint.clock = oldClock }
+        } finally { JjDdzHint.detect = oldDetect; JjDdzHint.clock = oldClock; JjDdzHint.bid = oldBid }
     }
     private suspend fun TestScope.watchFrames(names: List<String>, unreadable: Boolean = false): List<String> {
         val frames = names.map { name ->
@@ -110,6 +171,7 @@ class JjDdzHintTest {
         }
         val oldDetect = JjDdzHint.detect
         val oldClock = JjDdzHint.clock
+        val oldBid = JjDdzHint.bid
         try {
             JjDdzHint.clock = { testScheduler.currentTime }
             JjDdzHint.detect = { _, jpeg ->
@@ -119,30 +181,31 @@ class JjDdzHintTest {
                     JjCard(DdzCards.RANKS[i / 2], 100.0 + i * 45, 770.0, 130.0 + i * 45, 850.0, 0.99)
                 } + if (name == "follow") listOf(JjCard("3", 1600.0, 200.0, 1630.0, 280.0, 0.99)) else emptyList()
             }
+            JjDdzHint.bid = { _, _ -> PhoneDdzTurn.BidAdvice(0) }
             JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
                 toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
             return flashes
-        } finally { JjDdzHint.detect = oldDetect; JjDdzHint.clock = oldClock }
+        } finally { JjDdzHint.detect = oldDetect; JjDdzHint.clock = oldClock; JjDdzHint.bid = oldBid }
     }
 
     @Test fun onlyPassFlashesOnce() = runTest {
-        assertEquals(listOf("≈不出"), watchFrames(listOf("only_pass", "only_pass")))
+        assertEquals(listOf("下一局开始提示"), watchFrames(listOf("only_pass", "only_pass")))
     }
 
-    @Test fun leadWithUntrackedHistoryIsApproximate() = runTest {
-        assertEquals(listOf("≈出 33"), watchFrames(listOf("lead", "lead")))
+    @Test fun leadWithoutHistoryDoesNotInventAdvice() = runTest {
+        assertEquals(listOf("下一局开始提示"), watchFrames(listOf("lead", "lead")))
     }
 
-    @Test fun followFlashesOnce() = runTest {
-        assertEquals(listOf("≈出 4"), watchFrames(listOf("follow", "follow")))
+    @Test fun followWithoutHistoryDoesNotInventAdvice() = runTest {
+        assertEquals(listOf("下一局开始提示"), watchFrames(listOf("follow", "follow")))
     }
 
     @Test fun opponentTurnNeverFlashes() = runTest {
         assertEquals(emptyList<String>(), watchFrames(listOf("left_turn", "right_turn")))
     }
 
-    @Test fun unknownTurnRearmsHint() = runTest {
-        assertEquals(listOf("≈出 33", "≈出 33"), watchFrames(listOf("lead", "my_cards_flying", "lead")))
+    @Test fun unknownTurnDoesNotInventAdvice() = runTest {
+        assertEquals(listOf("下一局开始提示"), watchFrames(listOf("lead", "my_cards_flying", "lead")))
     }
 
     @Test fun unreadableHandNeverSuggestsAction() = runTest {
@@ -239,7 +302,7 @@ class JjDdzHintTest {
         } finally { JjDdzHint.clock = oldClock }
     }
 
-    @Test fun missedTurnAndHandDriftStillSuggestApproximately() = runTest {
+    @Test fun missedTurnAndHandDriftDoNotInventAdvice() = runTest {
         val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/lead.jpg")!!)
         fun frame(changed: Boolean) = RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith {
             if (it == 1050) IntArray(image.width) { if (changed) 0xffb4b4b4.toInt() else 0xff000000.toInt() }
@@ -278,7 +341,7 @@ class JjDdzHintTest {
             }
             JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
                 toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
-            assertEquals(listOf("出 3", "≈出 3"), flashes)
+            assertEquals(listOf("下一局开始提示"), flashes)
         } finally { JjDdzHint.detect = oldDetect; JjDdzHint.advise = oldAdvise; JjDdzHint.clock = oldClock }
     }
 
