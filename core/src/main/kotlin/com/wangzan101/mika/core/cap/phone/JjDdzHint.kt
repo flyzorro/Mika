@@ -68,6 +68,14 @@ internal object JjDdzHint : PhoneTool {
                 val shot = when (val capture = main.capture(JjDdzScreen.PACKAGE, JjDdzScreen.ROWS)) {
                     is MainScreenPort.Capture.Ok -> capture
                     MainScreenPort.Capture.Unavailable -> { reason = "screen_unavailable"; break }
+                    MainScreenPort.Capture.Portrait -> {
+                        noFrame = 0
+                        lastKey = null
+                        flashed = false
+                        unreadableFlashed = false
+                        if (waitOrSteer { delay((1_000L - (clock() - now)).coerceAtLeast(50)) } == null) { reason = "new_message"; break }
+                        continue
+                    }
                     MainScreenPort.Capture.Skip -> {
                         if (++noFrame >= 50) { reason = "screen_unavailable"; break }
                         if (waitOrSteer { delay(1_000) } == null) { reason = "new_message"; break }

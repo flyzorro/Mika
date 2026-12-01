@@ -18,6 +18,35 @@ import org.junit.Test
 import javax.imageio.ImageIO
 
 class JjDdzHintTest {
+    @Test fun portraitLobbyCanRemainForSixtyFrames() = runTest {
+        var captures = 0
+        val main = object : MainScreenPort {
+            override suspend fun beginWatch() = true
+            override suspend fun endWatch() = Unit
+            override suspend fun foreground() = if (captures < 60) "cn.jj" else "other"
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = MainScreenPort.Capture.Skip
+            override suspend fun capture(packageName: String, rows: List<Int>): MainScreenPort.Capture {
+                if (captures >= 60) return MainScreenPort.Capture.Skip
+                captures++
+                return MainScreenPort.Capture.Portrait
+            }
+        }
+        val hud = object : HintHud {
+            override val showing = true
+            override suspend fun flash(text: String, ms: Long): Boolean = error("大厅不应提示")
+        }
+        val oldClock = JjDdzHint.clock
+        val oldDetect = JjDdzHint.detect
+        try {
+            JjDdzHint.clock = { testScheduler.currentTime }
+            JjDdzHint.detect = { _, _ -> error("大厅不应认牌") }
+            val result = JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
+                toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
+            assertEquals(60, captures)
+            assertEquals("app_left", result.content["stopped"]?.toString()?.trim('"'))
+        } finally { JjDdzHint.clock = oldClock; JjDdzHint.detect = oldDetect }
+    }
+
     @Test fun stableTurnCapturesOncePerFrameWithoutRepeatedCardRequests() = runTest {
         val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/lead.jpg")!!)
         val frame = RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })

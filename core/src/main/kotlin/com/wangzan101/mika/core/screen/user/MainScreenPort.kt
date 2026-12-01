@@ -26,6 +26,9 @@ interface MainScreenPort {
         /** 原分辨率的一帧 JPEG。 */
         class Ok(val jpeg: ByteArray, val frame: com.wangzan101.mika.core.screen.uistate.RawFrame? = null) : Capture
 
+        /** 请求像素行时遇到竖屏；画面可用，但不是横屏牌桌。 */
+        data object Portrait : Capture
+
         /** 这一轮不发:锁屏、防截屏、归属变了、画面不可用。 */
         data object Skip : Capture
 

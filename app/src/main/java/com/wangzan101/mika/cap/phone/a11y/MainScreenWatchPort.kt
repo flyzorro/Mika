@@ -103,7 +103,8 @@ class MainScreenWatchPort(
         lastShotAt = SystemClock.uptimeMillis()
         return withContext(Dispatchers.Default) {
             try {
-                if (bmp.width <= bmp.height || rows.any { it !in 0 until bmp.height }) return@withContext MainScreenPort.Capture.Skip
+                if (rows.isNotEmpty() && bmp.width <= bmp.height) return@withContext MainScreenPort.Capture.Portrait
+                if (rows.any { it !in 0 until bmp.height }) return@withContext MainScreenPort.Capture.Skip
                 val frame = rows.takeIf { it.isNotEmpty() }?.let {
                     RawFrame(bmp.width, bmp.height, it.distinct().associateWith { y ->
                         IntArray(bmp.width).also { pixels -> bmp.getPixels(pixels, 0, bmp.width, 0, y, bmp.width, 1) }
