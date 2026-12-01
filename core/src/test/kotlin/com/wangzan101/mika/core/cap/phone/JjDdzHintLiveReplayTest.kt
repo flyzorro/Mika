@@ -114,6 +114,17 @@ class JjDdzHintLiveReplayTest {
         assertTrue("requests=$requests", requests.isEmpty())
     }
 
+    @Test fun returningHandAfterAnOpponentFinishesDoesNotStartAHand() = runTest {
+        // 过场暂时收起手牌。牌回来后，右家的末张仍在桌上，立牌已归零。
+        val opening = recorded("fast-bj-play").take(2)
+        val ending = recorded("settlement-winner-zero")
+        val nextCall = recorded("late-small-joker").first()
+        assertEquals(mapOf(DdzSide.Left to 11, DdzSide.Right to 0), JjDdzScreen.counts(ending.last().frame))
+        val (flashes, requests) = watch(opening + ending + nextCall)
+        assertEquals(listOf("不叫", "不叫"), flashes)
+        assertTrue("requests=$requests", requests.isEmpty())
+    }
+
     @Test fun incompleteOpeningReadsDoNotHideTheNextDeals() = runTest {
         // 第 12、13 手开局先读到一张低分牌。随后读稳 17 张，底牌翻开时牌框短暂落在左家。
         val (flashes, requests) = watch(recorded("uncertain-first-deal"))

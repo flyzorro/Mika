@@ -137,20 +137,23 @@ internal object JjDdzHint : PhoneTool {
                 val handVisible = view.phase != DdzPhase.Other || JjDdzScreen.handAtBottom(frame)
                 val opponentHasCards = DdzSide.entries.any { current.seen(it) is DdzSeen.Cards }
                 if (session.tracker == null) {
+                    // 对手出完时，我的手牌和他的末张可能还留在桌面上。
+                    val liveTable = handVisible &&
+                        (view.phase != DdzPhase.Other || JjDdzScreen.counts(frame)?.containsValue(0) != true)
                     val completeDeal = hand.size == 17 && !current.handUnsure && validHand(hand)
                     // 见过上一局结束，随后完整发出不同的 17 张且桌上尚无出牌，即使本人没有叫分按钮也是新局。
                     val observedDeal = session.closed != null && completeDeal &&
                         session.closedHand?.sorted() != hand.sorted() &&
                         !opponentHasCards
                     val back = session.closed?.takeIf {
-                        handVisible && hand.size != 17 && !current.handUnsure && hand.sorted() == session.closedHand?.sorted()
+                        liveTable && hand.size != 17 && !current.handUnsure && hand.sorted() == session.closedHand?.sorted()
                     }
                     if (back != null) {
                         session.tracker = back
                         sawCall = closedSawCall
                         incompleteFlashed = closedIncompleteFlashed
                     }
-                    else if (handVisible && (completeDeal || view.phase == DdzPhase.Lead || view.phase == DdzPhase.Follow || opponentHasCards)) {
+                    else if (liveTable && (completeDeal || view.phase == DdzPhase.Lead || view.phase == DdzPhase.Follow || opponentHasCards)) {
                         JjDdzTurn.newHand(session, current)
                         myTurn = null
                         lastTrackedHand = null
