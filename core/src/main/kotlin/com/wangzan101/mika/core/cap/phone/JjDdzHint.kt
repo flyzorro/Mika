@@ -42,6 +42,9 @@ internal object JjDdzHint : PhoneTool {
             var cardFailures = 0
             var adviceFailures = 0
             var noFrame = 0
+            var lastKey: Triple<DdzPhase, DdzSeat?, Boolean>? = null
+            var table: JjTable? = null
+            var handPixels: Int? = null
             var seen = false
             var lastSeen = clock()
             val started = clock()
@@ -51,32 +54,53 @@ internal object JjDdzHint : PhoneTool {
                 if (now - started >= 3_600_000L) break
                 if (now - lastSeen >= 60_000L) { reason = "app_left"; break }
                 if (main.foreground() != JjDdzScreen.PACKAGE) {
+                    lastKey = null
+                    flashed = false
+                    unreadableFlashed = false
                     if (waitOrSteer { delay(500) } == null) { reason = "new_message"; break }
                     continue
                 }
                 seen = true
                 lastSeen = now
                 val frame = main.rawFrame(JjDdzScreen.ROWS)
-                val shot = main.quickShot()
-                if (frame == null || shot == null) {
+                if (frame == null) {
                     if (++noFrame >= 50) { reason = "screen_unavailable"; break }
                     if (waitOrSteer { delay(200) } == null) { reason = "new_message"; break }
                     continue
                 }
-                noFrame = 0
                 if (main.foreground() != JjDdzScreen.PACKAGE) continue
                 val view = JjDdzScreen.read(frame)
-                val cards = detect(advisor, shot)
-                if (cards == null) {
-                    if (view.turn == DdzSeat.Me && !flashed && !unreadableFlashed) unreadableFlashed = hud.flash("认不出")
-                    if (++cardFailures >= 10) { reason = "service_down"; break }
-                    if (waitOrSteer { delay(200) } == null) { reason = "new_message"; break }
-                    continue
+                if (view.turn != DdzSeat.Me) { flashed = false; unreadableFlashed = false }
+                val key = Triple(view.phase, view.turn, view.onlyPass)
+                val pixels = handPixels(frame)
+                val needsHint = if (view.phase == DdzPhase.Call) !bidFlashed else !flashed
+                // 手牌底缘变化可能是两家瞬间过牌后又轮到我；静止画面不送 /cards。
+                val handChanged = view.turn == DdzSeat.Me && (flashed || view.phase == DdzPhase.Call && bidFlashed) &&
+                    handPixels != null && pixels != handPixels
+                if (table == null || key != lastKey || view.turn == DdzSeat.Me && needsHint || handChanged) {
+                    val shot = main.quickShot()
+                    if (shot == null) {
+                        if (++noFrame >= 50) { reason = "screen_unavailable"; break }
+                        if (waitOrSteer { delay(200) } == null) { reason = "new_message"; break }
+                        continue
+                    }
+                    if (main.foreground() != JjDdzScreen.PACKAGE) continue
+                    val cards = detect(advisor, shot)
+                    if (cards == null) {
+                        if (view.turn == DdzSeat.Me && !flashed && !unreadableFlashed) unreadableFlashed = hud.flash("认不出")
+                        if (++cardFailures >= 10) { reason = "service_down"; break }
+                        if (waitOrSteer { delay(200) } == null) { reason = "new_message"; break }
+                        continue
+                    }
+                    cardFailures = 0
+                    table = JjCards.table(cards, frame.width)
+                    lastKey = key
+                    handPixels = pixels
                 }
-                cardFailures = 0
-                val table = JjCards.table(cards, frame.width)
-                val hand = table.handRanks
-                if (view.phase == DdzPhase.Call && hand.size == 17 && !table.handUnsure && bidHand != null && hand.sorted() != bidHand) {
+                noFrame = 0
+                val current = table ?: continue
+                val hand = current.handRanks
+                if (view.phase == DdzPhase.Call && hand.size == 17 && !current.handUnsure && bidHand != null && hand.sorted() != bidHand) {
                     tracker = DdzTracker()
                     bidFlashed = false
                     flashed = false
@@ -85,25 +109,24 @@ internal object JjDdzHint : PhoneTool {
                 }
                 if (view.phase != DdzPhase.Call) {
                     val old = myTurnHand
-                    if (old != null && view.turn == DdzSeat.Me && !table.handUnsure && validHand(hand) && old.sorted() != hand.sorted()) {
+                    if (old != null && view.turn == DdzSeat.Me && !current.handUnsure && validHand(hand) && hand.size < old.size) {
                         tracker.fail("hand_drift")
                         flashed = false
                         myTurnHand = null
                     }
-                    if (old != null && view.turn != DdzSeat.Me && hand.isNotEmpty() && !table.handUnsure) {
+                    if (old != null && view.turn != DdzSeat.Me && hand.isNotEmpty() && !current.handUnsure) {
                         val rest = hand.toMutableList()
                         val played = old.filter { if (it in rest) { rest.remove(it); false } else true }
                         if (rest.isNotEmpty()) tracker.fail("hand_drift")
                         else if (tracker.ready()) tracker.mine(played, hand)
                         myTurnHand = null
                     }
-                    tracker.observe(view.turn, { table.seen(it) }, { table.bottom },
+                    tracker.observe(view.turn, { current.seen(it) }, { current.bottom },
                         leadingWith20 = view.phase == DdzPhase.Lead && hand.size == 20,
-                        leading = view.phase == DdzPhase.Lead, hand = { hand.takeUnless { table.handUnsure } })
+                        leading = view.phase == DdzPhase.Lead, hand = { hand.takeUnless { current.handUnsure } })
                 }
-                if (view.turn == DdzSeat.Left || view.turn == DdzSeat.Right) { flashed = false; unreadableFlashed = false }
                 if (view.turn == DdzSeat.Me) {
-                    if (table.handUnsure || !validHand(hand) || (view.phase == DdzPhase.Call && hand.size != 17)) {
+                    if (current.handUnsure || !validHand(hand) || (view.phase == DdzPhase.Call && hand.size != 17)) {
                         if (!flashed && !unreadableFlashed) unreadableFlashed = hud.flash("认不出")
                     } else if (view.phase == DdzPhase.Call && !bidFlashed) {
                         val advice = bid(advisor, hand)
@@ -129,8 +152,8 @@ internal object JjDdzHint : PhoneTool {
                             val root = reply?.let { runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
                             val result = (root?.get("play") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                             if (reply == null) adviceFailures++ else adviceFailures = 0
-                            result ?: if (approximate) fallback(view, table) else null
-                        } else fallback(view, table)
+                            result ?: if (approximate) fallback(view, current) else null
+                        } else fallback(view, current)
                         if (adviceFailures >= 10) { reason = "service_down"; break }
                         if (play == null || (view.phase == DdzPhase.Lead && play.isEmpty()) || !validPlay(hand, play)) {
                             if (!unreadableFlashed) unreadableFlashed = hud.flash("认不出")
@@ -144,7 +167,7 @@ internal object JjDdzHint : PhoneTool {
                         }
                     }
                 }
-                if (hand.isNotEmpty() && !table.handUnsure) lastHand = hand.toList()
+                if (hand.isNotEmpty() && !current.handUnsure) lastHand = hand.toList()
                 if (waitOrSteer { delay(200) } == null) { reason = "new_message"; break }
             }
             return ToolExecution(okObj { put("hinted", hints); put("stopped", reason); put("seen", seen) })
@@ -157,6 +180,20 @@ internal object JjDdzHint : PhoneTool {
                 try { main.endVideo() } finally { main.endWatch() }
             }
         }
+    }
+
+    /** 手牌底缘的明暗指纹，变化时才重新认牌核对张数。 */
+    private fun handPixels(frame: com.wangzan101.mika.core.screen.uistate.RawFrame): Int? {
+        val row = frame.row(1050) ?: return null
+        var hash = 1
+        for (x in row.indices step 8) {
+            val p = row[x]
+            val r = p shr 16 and 255
+            val g = p shr 8 and 255
+            val b = p and 255
+            hash = 31 * hash + if (r in 155..220 && r - g in -5..16 && r - b in -5..22) 1 else 0
+        }
+        return hash
     }
 
     private fun validHand(hand: List<String>): Boolean = hand.isNotEmpty() && hand.size <= 20 &&

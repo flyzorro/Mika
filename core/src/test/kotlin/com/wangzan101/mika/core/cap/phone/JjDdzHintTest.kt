@@ -18,19 +18,57 @@ import org.junit.Test
 import javax.imageio.ImageIO
 
 class JjDdzHintTest {
+    @Test fun stableTurnReadsPixelsWithoutRepeatedCardRequests() = runTest {
+        val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/lead.jpg")!!)
+        val frame = RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
+        var reads = 0
+        var shots = 0
+        var detects = 0
+        val main = object : MainScreenPort {
+            override suspend fun beginWatch() = true
+            override suspend fun endWatch() = Unit
+            override suspend fun beginVideo() = true
+            override suspend fun foreground() = if (reads < 6) "cn.jj" else "other"
+            override suspend fun rawFrame(rows: List<Int>): RawFrame { reads++; return frame }
+            override suspend fun quickShot(): ByteArray { shots++; return byteArrayOf(1) }
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+        }
+        val hud = object : HintHud {
+            override val showing = true
+            override suspend fun flash(text: String, ms: Long) = true
+        }
+        val oldDetect = JjDdzHint.detect
+        val oldClock = JjDdzHint.clock
+        try {
+            JjDdzHint.clock = { testScheduler.currentTime }
+            JjDdzHint.detect = { _, _ ->
+                detects++
+                (0 until 17).map { i -> JjCard(DdzCards.RANKS[i / 2], 100.0 + i * 45, 770.0, 130.0 + i * 45, 850.0, 0.99) }
+            }
+            JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
+                toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
+            assertEquals(6, reads)
+            assertEquals(1, shots)
+            assertEquals(1, detects)
+        } finally { JjDdzHint.detect = oldDetect; JjDdzHint.clock = oldClock }
+    }
     private suspend fun TestScope.watchFrames(names: List<String>, unreadable: Boolean = false): List<String> {
         val frames = names.map { name ->
             val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/$name.jpg")!!)
             RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
         }
         var index = 0
+        var front = true
         val main = object : MainScreenPort {
             override suspend fun beginWatch() = true
             override suspend fun endWatch() = Unit
             override suspend fun beginVideo() = true
-            override suspend fun rawFrame(rows: List<Int>) = frames[index.coerceAtMost(frames.lastIndex)]
+            override suspend fun rawFrame(rows: List<Int>): RawFrame {
+                if (index >= frames.size) front = false
+                return frames[(index++).coerceAtMost(frames.lastIndex)]
+            }
             override suspend fun quickShot() = byteArrayOf(1)
-            override suspend fun foreground() = if (index < frames.size) "cn.jj" else "other"
+            override suspend fun foreground() = if (front) "cn.jj" else "other"
             override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
         }
         val flashes = mutableListOf<String>()
@@ -43,7 +81,7 @@ class JjDdzHintTest {
         try {
             JjDdzHint.clock = { testScheduler.currentTime }
             JjDdzHint.detect = { _, _ ->
-                val name = names[index++]
+                val name = names[index - 1]
                 if (unreadable) emptyList() else (0 until 17).map { i ->
                     JjCard(DdzCards.RANKS[i / 2], 100.0 + i * 45, 770.0, 130.0 + i * 45, 850.0, 0.99)
                 } + if (name == "follow") listOf(JjCard("3", 1600.0, 200.0, 1630.0, 280.0, 0.99)) else emptyList()
@@ -68,6 +106,10 @@ class JjDdzHintTest {
 
     @Test fun opponentTurnNeverFlashes() = runTest {
         assertEquals(emptyList<String>(), watchFrames(listOf("left_turn", "right_turn")))
+    }
+
+    @Test fun unknownTurnRearmsHint() = runTest {
+        assertEquals(listOf("≈出 33", "≈出 33"), watchFrames(listOf("lead", "my_cards_flying", "lead")))
     }
 
     @Test fun unreadableHandNeverSuggestsAction() = runTest {
@@ -172,14 +214,23 @@ class JjDdzHintTest {
 
     @Test fun missedTurnAndHandDriftStillSuggestApproximately() = runTest {
         val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/lead.jpg")!!)
-        val frame = RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
+        fun frame(changed: Boolean) = RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith {
+            if (it == 1050) IntArray(image.width) { if (changed) 0xffb4b4b4.toInt() else 0xff000000.toInt() }
+            else image.getRGB(0, it, image.width, 1, null, 0, image.width)
+        })
+        val frames = listOf(frame(false), frame(true))
         var calls = 0
+        var reads = 0
+        var front = true
         val main = object : MainScreenPort {
             override suspend fun beginWatch() = true
             override suspend fun endWatch() = Unit
             override suspend fun beginVideo() = true
-            override suspend fun foreground() = if (calls < 2) "cn.jj" else "other"
-            override suspend fun rawFrame(rows: List<Int>) = frame
+            override suspend fun foreground() = if (front) "cn.jj" else "other"
+            override suspend fun rawFrame(rows: List<Int>): RawFrame {
+                if (reads >= frames.size) front = false
+                return frames[(reads++).coerceAtMost(frames.lastIndex)]
+            }
             override suspend fun quickShot() = byteArrayOf(1)
             override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
         }
@@ -210,13 +261,15 @@ class JjDdzHintTest {
         val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/call_beach.jpg")!!)
         val frame = RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
         var calls = 0
+        var reads = 0
+        var front = true
         val main = object : MainScreenPort {
             override suspend fun beginWatch() = true
             override suspend fun endWatch() = Unit
             override suspend fun beginVideo() = true
-            override suspend fun rawFrame(rows: List<Int>) = frame
+            override suspend fun rawFrame(rows: List<Int>): RawFrame { if (++reads > 3) front = false; return frame }
             override suspend fun quickShot() = byteArrayOf(1)
-            override suspend fun foreground() = if (calls < 3) "cn.jj" else "other"
+            override suspend fun foreground() = if (front) "cn.jj" else "other"
             override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
         }
         val flashes = mutableListOf<String>()

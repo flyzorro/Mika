@@ -38,7 +38,6 @@ internal object MainScreenVideo {
     private var pending: CompletableDeferred<Boolean>? = null
     private var bitmap: Bitmap? = null
     private var running = false
-    private var frameAt = 0L
 
     suspend fun start(context: Context): Boolean {
         val result = synchronized(lock) {
@@ -71,19 +70,18 @@ internal object MainScreenVideo {
         if (!running) { frame.recycle(); return@synchronized }
         bitmap?.recycle()
         bitmap = frame
-        frameAt = SystemClock.elapsedRealtime()
     }
 
     fun raw(rows: List<Int>): RawFrame? = synchronized(lock) {
         val b = bitmap ?: return@synchronized null
-        if (!running || SystemClock.elapsedRealtime() - frameAt > 2_000 || rows.any { it !in 0 until b.height }) return@synchronized null
+        if (!running || rows.any { it !in 0 until b.height }) return@synchronized null
         RawFrame(b.width, b.height, rows.associateWith { y -> IntArray(b.width).also { b.getPixels(it, 0, b.width, 0, y, b.width, 1) } })
     }
 
     suspend fun jpeg(): ByteArray? = withContext(Dispatchers.Default) {
         synchronized(lock) {
             val b = bitmap ?: return@synchronized null
-            if (!running || SystemClock.elapsedRealtime() - frameAt > 2_000) return@synchronized null
+            if (!running) return@synchronized null
             ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
         }
     }
