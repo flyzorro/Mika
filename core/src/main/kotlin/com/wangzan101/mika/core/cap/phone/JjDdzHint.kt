@@ -73,12 +73,12 @@ internal object JjDdzHint : PhoneTool {
                         lastKey = null
                         flashed = false
                         unreadableFlashed = false
-                        if (waitOrSteer { delay((1_000L - (clock() - now)).coerceAtLeast(50)) } == null) { reason = "new_message"; break }
+                        if (waitOrSteer { delay((300L - (clock() - now)).coerceAtLeast(0)) } == null) { reason = "new_message"; break }
                         continue
                     }
                     MainScreenPort.Capture.Skip -> {
                         if (++noFrame >= 50) { reason = "screen_unavailable"; break }
-                        if (waitOrSteer { delay(1_000) } == null) { reason = "new_message"; break }
+                        if (waitOrSteer { delay(300) } == null) { reason = "new_message"; break }
                         continue
                     }
                 }
@@ -98,7 +98,7 @@ internal object JjDdzHint : PhoneTool {
                     if (cards == null) {
                         if (view.turn == DdzSeat.Me && !flashed && !unreadableFlashed) unreadableFlashed = hud.flash("认不出")
                         if (++cardFailures >= 10) { reason = "service_down"; break }
-                        if (waitOrSteer { delay((1_000L - (clock() - now)).coerceAtLeast(50)) } == null) { reason = "new_message"; break }
+                        if (waitOrSteer { delay((300L - (clock() - now)).coerceAtLeast(0)) } == null) { reason = "new_message"; break }
                         continue
                     }
                     cardFailures = 0
@@ -177,9 +177,12 @@ internal object JjDdzHint : PhoneTool {
                     }
                 }
                 if (hand.isNotEmpty() && !current.handUnsure) lastHand = hand.toList()
-                if (waitOrSteer { delay((1_000L - (clock() - now)).coerceAtLeast(50)) } == null) { reason = "new_message"; break }
+                if (waitOrSteer { delay((300L - (clock() - now)).coerceAtLeast(0)) } == null) { reason = "new_message"; break }
             }
-            return ToolExecution(okObj { put("hinted", hints); put("stopped", reason); put("seen", seen) })
+            return ToolExecution(okObj {
+                put("hinted", hints); put("stopped", reason); put("seen", seen)
+                if (reason == "screen_unavailable") put("detail", "请先在 Mika 里完成手机操作（无线调试）设置，并启用无障碍服务。")
+            })
         } catch (e: CancellationException) {
             cancelled = true
             throw e

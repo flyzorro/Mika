@@ -52,6 +52,7 @@ class JjDdzHintTest {
         val frame = RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
         var reads = 0
         var detects = 0
+        val capturedAt = mutableListOf<Long>()
         val main = object : MainScreenPort {
             override suspend fun beginWatch() = true
             override suspend fun endWatch() = Unit
@@ -61,6 +62,7 @@ class JjDdzHintTest {
                 if (reads >= 6) return MainScreenPort.Capture.Skip
                 assertEquals("cn.jj", packageName)
                 assertEquals(JjDdzScreen.ROWS, rows)
+                capturedAt += testScheduler.currentTime
                 reads++
                 return MainScreenPort.Capture.Ok(byteArrayOf(1), frame)
             }
@@ -81,6 +83,7 @@ class JjDdzHintTest {
                 toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
             assertEquals(6, reads)
             assertEquals(1, detects)
+            assertEquals(listOf(300L, 300L, 300L, 300L, 300L), capturedAt.zipWithNext { a, b -> b - a })
         } finally { JjDdzHint.detect = oldDetect; JjDdzHint.clock = oldClock }
     }
     private suspend fun TestScope.watchFrames(names: List<String>, unreadable: Boolean = false): List<String> {
@@ -161,6 +164,7 @@ class JjDdzHintTest {
         val result = JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
             toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
         assertEquals("screen_unavailable", result.content["stopped"]?.toString()?.trim('"'))
+        org.junit.Assert.assertTrue(result.content["detail"].toString().contains("无线调试"))
         assertEquals(true, ended)
     }
 
