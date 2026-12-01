@@ -128,7 +128,7 @@ internal suspend fun TaskRun.assembleTools(a: RunAssembly, m: RunModels, ph: Run
     // 看屏(phone_mahjong_hint 的 watch 用法):截用户的主屏、在悬浮胶囊上闪字;子任务、条件检查等不给。
     val mainScreenWatch = if (!conditionCheck) {
         com.wangzan101.mika.cap.phone.a11y.MainScreenWatchPort(
-            service, appAccess,
+            service, appAccess, phoneServices.hub,
             capsule = { (service.application as? MikaApp)?.capsule },
         )
     } else null

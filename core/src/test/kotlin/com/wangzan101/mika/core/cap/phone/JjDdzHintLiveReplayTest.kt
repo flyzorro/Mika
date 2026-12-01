@@ -1,0 +1,106 @@
+package com.wangzan101.mika.core.cap.phone
+
+import com.wangzan101.mika.core.assembly.toolDispatcher
+import com.wangzan101.mika.core.screen.uistate.RawFrame
+import com.wangzan101.mika.core.screen.user.HintHud
+import com.wangzan101.mika.core.screen.user.MainScreenPort
+import com.wangzan101.mika.core.tool.Args
+import com.wangzan101.mika.core.tool.FakeScreen
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import javax.imageio.ImageIO
+
+/** 现场帧仅保留按钮、闹钟、地主和立牌识别用的像素行；牌框取同帧 /cards 响应。 */
+class JjDdzHintLiveReplayTest {
+    private data class Sample(val frame: RawFrame, val cards: List<JjCard>, val number: Int = -1)
+
+    private fun replay(name: String): List<Sample> {
+        val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/$name-rows.png")!!)
+        val lines = javaClass.getResourceAsStream("/ddz-jj/$name.tsv")!!.bufferedReader().use { it.readLines() }
+        return lines.mapIndexed { index, line ->
+            val rows = JjDdzScreen.ROWS.mapIndexed { row, y ->
+                y to image.getRGB(0, index * JjDdzScreen.ROWS.size + row, image.width, 1, null, 0, image.width)
+            }.toMap()
+            Sample(RawFrame(image.width, 1080, rows), JjCards.parse(line.substringAfter('\t'))!!, line.substringBefore('\t').toInt())
+        }
+    }
+
+    private fun call(cards: List<JjCard>): Sample {
+        val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/call_beach.jpg")!!)
+        val rows = JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) }
+        return Sample(RawFrame(image.width, image.height, rows), cards.filter { it.cy >= 700 })
+    }
+
+    private suspend fun TestScope.watch(samples: List<Sample>): Pair<List<String>, List<String>> {
+        var index = 0
+        var front = true
+        val main = object : MainScreenPort {
+            override suspend fun beginWatch() = true
+            override suspend fun endWatch() = Unit
+            override suspend fun foreground() = if (front) "cn.jj" else "other"
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = MainScreenPort.Capture.Skip
+            override suspend fun capture(packageName: String, rows: List<Int>): MainScreenPort.Capture {
+                if (index == samples.size) { front = false; return MainScreenPort.Capture.Skip }
+                delay(600)
+                return MainScreenPort.Capture.Ok(byteArrayOf(index.toByte()), samples[index++].frame)
+            }
+        }
+        val flashes = mutableListOf<String>()
+        val requests = mutableListOf<String>()
+        val hud = object : HintHud {
+            override val showing = true
+            override suspend fun flash(text: String, ms: Long): Boolean { flashes += text; return true }
+        }
+        val oldDetect = JjDdzHint.detect
+        val oldBid = JjDdzHint.bid
+        val oldAdvise = JjDdzHint.advise
+        val oldClock = JjDdzHint.clock
+        val oldTurnClock = PhoneDdzTurn.clock
+        try {
+            JjDdzHint.clock = { testScheduler.currentTime + 1 }
+            PhoneDdzTurn.clock = { testScheduler.currentTime + 1 }
+            JjDdzHint.detect = { _, jpeg -> samples[jpeg.single().toInt() and 255].cards }
+            JjDdzHint.bid = { _, _ -> PhoneDdzTurn.BidAdvice(0) }
+            JjDdzHint.advise = { _, body ->
+                requests += body
+                if (body.contains("\"6\"") && requests.size == 1) """{"play":["6"]}""" else """{"play":[]}"""
+            }
+            JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
+                toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
+            return flashes to requests
+        } finally {
+            JjDdzHint.detect = oldDetect; JjDdzHint.bid = oldBid; JjDdzHint.advise = oldAdvise
+            JjDdzHint.clock = oldClock; PhoneDdzTurn.clock = oldTurnClock
+        }
+    }
+
+    @Test fun myPassWhileOpponentPassSettlesDoesNotBreakHistory() = runTest {
+        val frames = replay("live-hand-drift")
+        // 现场录制止于过牌：再用同一组像素行模拟右家领 7、左家过，检验下一次请求的完整历史。
+        fun rightSeven(sample: Sample) = sample.copy(cards = sample.cards.map { card ->
+            if (card.rank == "2" && card.cy in 160.0..450.0 && card.cx > 1400) card.copy(rank = "7") else card
+        })
+        fun frame(number: Int) = frames.single { it.number == number }
+        val samples = listOf(call(frames[0].cards)) + frames.filter { it.number < 20 }.flatMap { listOf(it, it) } +
+            frames.filter { it.number >= 20 } + List(4) { frame(24) } + List(4) { rightSeven(frame(20)) } + List(12) { rightSeven(frame(22)) }
+        val (flashes, requests) = watch(samples)
+        assertTrue("requests=$requests flashes=$flashes", requests.size >= 3)
+        assertTrue("last=${requests.last()}", requests.last().contains("\"history\":[[\"4\"],[\"6\"],[\"K\"],[\"A\"],[],[\"2\"],[],[],[\"7\"],[]]"))
+        assertFalse("flashes=$flashes", "下一局开始提示" in flashes)
+    }
+
+    @Test fun newDealWithOpponentBiddingIsNotMidgame() = runTest {
+        val old = replay("live-hand-drift")
+        val next = replay("live-next-hand")
+        val samples = listOf(call(old[0].cards)) + List(6) { next[0] } + next.drop(1).flatMap { listOf(it, it, it) }
+        val (flashes, requests) = watch(samples)
+        assertFalse("flashes=$flashes", "下一局开始提示" in flashes)
+        assertTrue("requests=$requests flashes=$flashes", requests.isNotEmpty())
+    }
+}

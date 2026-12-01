@@ -227,6 +227,7 @@ internal object PhoneMahjongHint : PhoneTool {
                             }
                         }
                         MainScreenPort.Capture.Skip -> Unit
+                        MainScreenPort.Capture.Portrait -> Unit
                         MainScreenPort.Capture.Unavailable -> { stopped = STOP_SCREEN_UNAVAILABLE; break }
                     }
                 }

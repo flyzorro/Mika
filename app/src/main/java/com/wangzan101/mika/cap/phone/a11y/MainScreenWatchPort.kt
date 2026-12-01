@@ -5,32 +5,39 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.PowerManager
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityWindowInfo
 import com.wangzan101.mika.capsule.CapsuleController
+import com.wangzan101.mika.cap.phone.shell.HelperHub
+import com.wangzan101.mika.cap.phone.shell.ScreencapRaw
 import com.wangzan101.mika.core.device.access.AppAccessPolicy
 import com.wangzan101.mika.core.screen.user.HintHud
 import com.wangzan101.mika.core.screen.user.MainScreenPort
+import com.wangzan101.mika.core.screen.uistate.RawFrame
 import com.wangzan101.mika.media.BitmapImageOps
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 
 /**
  * core 两个看屏端口(主屏 + 胶囊提示)的实现:
- * 用无障碍服务截**用户的主屏**(不是 Mika 的虚拟屏),只在 JJ麻将占着最上面一个 App 窗口时给图;
+ * 用无障碍检查前台；麻将用无障碍截图，斗地主经 shell 截主屏，只在指定 App 占着最上面窗口时给图;
  * 看屏期间把悬浮胶囊停到不挡牌桌的位置,截图前胶囊真压着要认的地方才临时藏一下,结束后还原。
  * 同一时间只允许一个看屏(第二个任务拿到 busy)。
  */
 class MainScreenWatchPort(
     private val context: Context,
     private val appAccess: AppAccessPolicy,
+    private val helper: HelperHub,
     private val capsule: () -> CapsuleController?,
 ) : MainScreenPort, HintHud {
+    override fun jjDumpDirectory() = context.getExternalFilesDir(null)?.resolve("jjdump")
     /** 上一次截图开始(或拿到图)的时刻;两张之间至少隔 [SHOT_INTERVAL_MS]。 */
     @Volatile private var lastShotAt = 0L
 
@@ -78,36 +85,78 @@ class MainScreenWatchPort(
         }.getOrNull()
     }
 
-    override suspend fun capture(packageName: String): MainScreenPort.Capture = try {
-        captureOnce(packageName)
+    override suspend fun capture(packageName: String): MainScreenPort.Capture = capture(packageName, emptyList())
+
+    override suspend fun capture(packageName: String, rows: List<Int>): MainScreenPort.Capture = try {
+        captureOnce(packageName, rows)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
         MainScreenPort.Capture.Skip
     }
 
-    private suspend fun captureOnce(packageName: String): MainScreenPort.Capture {
+    private suspend fun captureOnce(packageName: String, rows: List<Int>): MainScreenPort.Capture {
+        if (rows.isNotEmpty() && helper.shell.value == null) return MainScreenPort.Capture.Unavailable
         val service = ScreenAccessibility.instance.value ?: return MainScreenPort.Capture.Unavailable
         if (locked()) return MainScreenPort.Capture.Skip
         if (frontApp(service) != packageName) return MainScreenPort.Capture.Skip
         if (!appAccess.current().canShare(packageName)) return MainScreenPort.Capture.Skip
         val cap = capsule()
         if (cap != null && withContext(Dispatchers.Main.immediate) { cap.cardOpen }) return MainScreenPort.Capture.Skip
+        if (rows.isNotEmpty()) return captureShell(service, packageName, cap, rows)
         // 系统限制两次截图的间隔:在藏起浮层之前等,别让胶囊陪着一块等。
         val wait = SHOT_INTERVAL_MS - (SystemClock.uptimeMillis() - lastShotAt)
         if (wait > 0) delay(wait)
         val bmp = shoot(service, packageName, cap) ?: return MainScreenPort.Capture.Skip
         lastShotAt = SystemClock.uptimeMillis()
-        val jpeg = withContext(Dispatchers.Default) {
+        return withContext(Dispatchers.Default) {
             try {
-                if (bmp.width <= bmp.height) return@withContext null // 竖屏画面:Mac 不认,当这一轮跳过
+                if (rows.isNotEmpty() && bmp.width <= bmp.height) return@withContext MainScreenPort.Capture.Portrait
+                if (rows.any { it !in 0 until bmp.height }) return@withContext MainScreenPort.Capture.Skip
+                val frame = rows.takeIf { it.isNotEmpty() }?.let {
+                    RawFrame(bmp.width, bmp.height, it.distinct().associateWith { y ->
+                        IntArray(bmp.width).also { pixels -> bmp.getPixels(pixels, 0, bmp.width, 0, y, bmp.width, 1) }
+                    })
+                }
                 val bytes = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }.toByteArray()
-                bytes.takeUnless { BitmapImageOps.isMostlyBlack(it) }
+                if (BitmapImageOps.isMostlyBlack(bytes)) MainScreenPort.Capture.Skip else MainScreenPort.Capture.Ok(bytes, frame)
             } finally {
                 bmp.recycle()
             }
         }
-        return jpeg?.let(MainScreenPort.Capture::Ok) ?: MainScreenPort.Capture.Skip
+    }
+
+    /** 经现有 shell 助手读取主屏；无障碍仍负责前台判断和胶囊避让。 */
+    private suspend fun captureShell(service: ScreenAccessibility, packageName: String, cap: CapsuleController?, rows: List<Int>): MainScreenPort.Capture {
+        val shell = helper.shell.value ?: return MainScreenPort.Capture.Unavailable
+        suspend fun shot(): ScreencapRaw.Frame? = withContext(Dispatchers.IO) {
+            if (frontApp(service) != packageName || locked() || !appAccess.current().canShare(packageName)) return@withContext null
+            val fd = shell.openMainScreencap() ?: return@withContext null
+            ParcelFileDescriptor.AutoCloseInputStream(fd).use { ScreencapRaw.read(it) }
+        }
+        val raw = try {
+            if (cap == null) shot() else withContext(Dispatchers.Main.immediate) {
+                val metrics = service.resources.displayMetrics
+                cap.hiddenForCapture(WatchGeometry.recognizeRegions(metrics.widthPixels, metrics.heightPixels)) { shot() }
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) {
+            return if (helper.shell.value == null) MainScreenPort.Capture.Unavailable else MainScreenPort.Capture.Skip
+        } ?: return if (helper.shell.value == null) MainScreenPort.Capture.Unavailable else MainScreenPort.Capture.Skip
+        if (helper.shell.value !== shell) return MainScreenPort.Capture.Unavailable
+        if (frontApp(service) != packageName || locked() || !appAccess.current().canShare(packageName)) return MainScreenPort.Capture.Skip
+        if (raw.width <= raw.height) return MainScreenPort.Capture.Portrait
+        if (rows.any { it !in 0 until raw.height }) return MainScreenPort.Capture.Skip
+        return withContext(Dispatchers.Default) {
+            val bmp = Bitmap.createBitmap(raw.width, raw.height, Bitmap.Config.ARGB_8888)
+            try {
+                bmp.copyPixelsFromBuffer(ByteBuffer.wrap(raw.rgba))
+                val frame = RawFrame(raw.width, raw.height, rows.distinct().associateWith { y ->
+                    IntArray(raw.width).also { pixels -> bmp.getPixels(pixels, 0, raw.width, 0, y, raw.width, 1) }
+                })
+                val jpeg = ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) }.toByteArray()
+                if (BitmapImageOps.isMostlyBlack(jpeg)) MainScreenPort.Capture.Skip else MainScreenPort.Capture.Ok(jpeg, frame)
+            } finally { bmp.recycle() }
+        }
     }
 
     /** 截一张;胶囊压着要认的地方时先藏起来。返回的 Bitmap 由调用方回收。 */

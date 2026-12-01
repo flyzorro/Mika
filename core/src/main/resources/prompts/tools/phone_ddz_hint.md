@@ -1,0 +1,1 @@
+Watch the user's own JJ 斗地主 screen and flash short DouZero hints on the capsule. Call when the user asks for 斗地主提示, with the DouZero service URL in `advisor`. This runs until stopped and never taps the screen. Do not call other tools during the watch.

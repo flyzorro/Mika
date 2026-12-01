@@ -866,6 +866,25 @@ class ShellService(
 
     override fun runCommand(command: String): Bundle = exec(command, null)
 
+    override fun openMainScreencap(): ParcelFileDescriptor? {
+        val process = try { ProcessBuilder("/system/bin/screencap").start() } catch (_: Exception) { return null }
+        val pipe = try { ParcelFileDescriptor.createPipe() } catch (_: Exception) { process.destroy(); return null }
+        Thread {
+            try {
+                ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { output ->
+                    process.inputStream.use { it.copyTo(output) }
+                }
+            } catch (_: Exception) {
+                // 客户端结束读取后管道关闭。
+            } finally { process.destroy() }
+        }.apply { isDaemon = true; start() }
+        Thread {
+            if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly()
+        }.apply { isDaemon = true; start() }
+        returnedCallPipes.set(listOf(pipe[0]))
+        return pipe[0]
+    }
+
     /** 助手进程看 Mika 交来的心愿(见 [setRestoreWish]);Mika 死后据此决定要不要把它拉起来。 */
     @Volatile var onRestoreWish: ((Int) -> Unit)? = null
 

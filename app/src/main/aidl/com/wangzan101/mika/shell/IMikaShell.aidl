@@ -153,6 +153,9 @@ interface IMikaShell {
     // 找同一份 App 的任务，优先指定屏、再主屏、再其他屏。返回 [taskId, displayId]，无任务为空，读取失败为 null。
     @nullable int[] findTaskForPackage(String packageName, int userId, int displayId) = 63;
 
+    // 主屏 screencap 的原始字节流；调用方负责关闭 fd。
+    @nullable ParcelFileDescriptor openMainScreencap() = 64;
+
     // 沿用早先定下的销毁事务号;AIDL 要求要么全部方法编号要么都不编号
     void destroy() = 16777114;
 }
