@@ -18,20 +18,23 @@ import org.junit.Test
 import javax.imageio.ImageIO
 
 class JjDdzHintTest {
-    @Test fun stableTurnReadsPixelsWithoutRepeatedCardRequests() = runTest {
+    @Test fun stableTurnCapturesOncePerFrameWithoutRepeatedCardRequests() = runTest {
         val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/lead.jpg")!!)
         val frame = RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
         var reads = 0
-        var shots = 0
         var detects = 0
         val main = object : MainScreenPort {
             override suspend fun beginWatch() = true
             override suspend fun endWatch() = Unit
-            override suspend fun beginVideo() = true
             override suspend fun foreground() = if (reads < 6) "cn.jj" else "other"
-            override suspend fun rawFrame(rows: List<Int>): RawFrame { reads++; return frame }
-            override suspend fun quickShot(): ByteArray { shots++; return byteArrayOf(1) }
-            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("应请求像素行")
+            override suspend fun capture(packageName: String, rows: List<Int>): MainScreenPort.Capture {
+                if (reads >= 6) return MainScreenPort.Capture.Skip
+                assertEquals("cn.jj", packageName)
+                assertEquals(JjDdzScreen.ROWS, rows)
+                reads++
+                return MainScreenPort.Capture.Ok(byteArrayOf(1), frame)
+            }
         }
         val hud = object : HintHud {
             override val showing = true
@@ -48,7 +51,6 @@ class JjDdzHintTest {
             JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
                 toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
             assertEquals(6, reads)
-            assertEquals(1, shots)
             assertEquals(1, detects)
         } finally { JjDdzHint.detect = oldDetect; JjDdzHint.clock = oldClock }
     }
@@ -62,14 +64,12 @@ class JjDdzHintTest {
         val main = object : MainScreenPort {
             override suspend fun beginWatch() = true
             override suspend fun endWatch() = Unit
-            override suspend fun beginVideo() = true
-            override suspend fun rawFrame(rows: List<Int>): RawFrame {
-                if (index >= frames.size) front = false
-                return frames[(index++).coerceAtMost(frames.lastIndex)]
-            }
-            override suspend fun quickShot() = byteArrayOf(1)
             override suspend fun foreground() = if (front) "cn.jj" else "other"
-            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("应请求像素行")
+            override suspend fun capture(packageName: String, rows: List<Int>): MainScreenPort.Capture {
+                if (index >= frames.size) { front = false; return MainScreenPort.Capture.Skip }
+                return MainScreenPort.Capture.Ok(byteArrayOf(index.toByte()), frames[index++])
+            }
         }
         val flashes = mutableListOf<String>()
         val hud = object : HintHud {
@@ -80,7 +80,8 @@ class JjDdzHintTest {
         val oldClock = JjDdzHint.clock
         try {
             JjDdzHint.clock = { testScheduler.currentTime }
-            JjDdzHint.detect = { _, _ ->
+            JjDdzHint.detect = { _, jpeg ->
+                assertEquals(index - 1, jpeg.single().toInt())
                 val name = names[index - 1]
                 if (unreadable) emptyList() else (0 until 17).map { i ->
                     JjCard(DdzCards.RANKS[i / 2], 100.0 + i * 45, 770.0, 130.0 + i * 45, 850.0, 0.99)
@@ -116,13 +117,13 @@ class JjDdzHintTest {
         assertEquals(listOf("认不出"), watchFrames(listOf("lead"), unreadable = true))
     }
 
-    @Test fun permissionDenialReleasesWatchWithoutScreenshot() = runTest {
+    @Test fun unavailableScreenReleasesWatch() = runTest {
         var ended = false
         val main = object : MainScreenPort {
             override suspend fun beginWatch() = true
             override suspend fun endWatch() { ended = true }
             override suspend fun foreground(): String? = null
-            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = MainScreenPort.Capture.Unavailable
         }
         val hud = object : HintHud {
             override val showing = true
@@ -130,20 +131,17 @@ class JjDdzHintTest {
         }
         val result = JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
             toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
-        assertEquals("screen_unavailable", result.content["error"]?.toString()?.trim('"'))
+        assertEquals("screen_unavailable", result.content["stopped"]?.toString()?.trim('"'))
         assertEquals(true, ended)
     }
 
-    @Test fun cancellationReleasesVideoAndWatch() = runTest {
+    @Test fun cancellationReleasesWatch() = runTest {
         var ended = false
-        var stoppedVideo = false
         val main = object : MainScreenPort {
             override suspend fun beginWatch() = true
             override suspend fun endWatch() { ended = true }
-            override suspend fun beginVideo() = true
-            override suspend fun endVideo() { stoppedVideo = true }
             override suspend fun foreground() = "other"
-            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = MainScreenPort.Capture.Skip
         }
         val hud = object : HintHud {
             override val showing = true
@@ -155,7 +153,6 @@ class JjDdzHintTest {
         }
         runCurrent()
         task.cancelAndJoin()
-        assertEquals(true, stoppedVideo)
         assertEquals(true, ended)
     }
 
@@ -165,11 +162,9 @@ class JjDdzHintTest {
         val main = object : MainScreenPort {
             override suspend fun beginWatch() = true
             override suspend fun endWatch() = Unit
-            override suspend fun beginVideo() = true
             override suspend fun foreground() = "cn.jj"
-            override suspend fun rawFrame(rows: List<Int>) = frame
-            override suspend fun quickShot() = byteArrayOf(1)
-            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("应请求像素行")
+            override suspend fun capture(packageName: String, rows: List<Int>): MainScreenPort.Capture = MainScreenPort.Capture.Ok(byteArrayOf(1), frame)
         }
         val hud = object : HintHud {
             override val showing = true
@@ -190,9 +185,8 @@ class JjDdzHintTest {
         val main = object : MainScreenPort {
             override suspend fun beginWatch() = true
             override suspend fun endWatch() = Unit
-            override suspend fun beginVideo() = true
             override suspend fun foreground() = "other"
-            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = MainScreenPort.Capture.Skip
         }
         val hud = object : HintHud {
             override val showing = true
@@ -225,14 +219,12 @@ class JjDdzHintTest {
         val main = object : MainScreenPort {
             override suspend fun beginWatch() = true
             override suspend fun endWatch() = Unit
-            override suspend fun beginVideo() = true
             override suspend fun foreground() = if (front) "cn.jj" else "other"
-            override suspend fun rawFrame(rows: List<Int>): RawFrame {
-                if (reads >= frames.size) front = false
-                return frames[(reads++).coerceAtMost(frames.lastIndex)]
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("应请求像素行")
+            override suspend fun capture(packageName: String, rows: List<Int>): MainScreenPort.Capture {
+                if (reads >= frames.size) { front = false; return MainScreenPort.Capture.Skip }
+                return MainScreenPort.Capture.Ok(byteArrayOf(1), frames[reads++])
             }
-            override suspend fun quickShot() = byteArrayOf(1)
-            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
         }
         val flashes = mutableListOf<String>()
         val hud = object : HintHud {
@@ -266,11 +258,12 @@ class JjDdzHintTest {
         val main = object : MainScreenPort {
             override suspend fun beginWatch() = true
             override suspend fun endWatch() = Unit
-            override suspend fun beginVideo() = true
-            override suspend fun rawFrame(rows: List<Int>): RawFrame { if (++reads > 3) front = false; return frame }
-            override suspend fun quickShot() = byteArrayOf(1)
             override suspend fun foreground() = if (front) "cn.jj" else "other"
-            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("应请求像素行")
+            override suspend fun capture(packageName: String, rows: List<Int>): MainScreenPort.Capture {
+                if (++reads > 3) { front = false; return MainScreenPort.Capture.Skip }
+                return MainScreenPort.Capture.Ok(byteArrayOf(1), frame)
+            }
         }
         val flashes = mutableListOf<String>()
         val hud = object : HintHud {

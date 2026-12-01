@@ -2,6 +2,7 @@ package com.wangzan101.mika.core.cap.phone
 
 import com.wangzan101.mika.core.prompt.Prompts
 import com.wangzan101.mika.core.run.waitOrSteer
+import com.wangzan101.mika.core.screen.user.MainScreenPort
 import com.wangzan101.mika.core.tool.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -30,7 +31,6 @@ internal object JjDdzHint : PhoneTool {
         if (!main.beginWatch()) return ToolExecution(okObj { put("stopped", "busy") })
         var cancelled = false
         try {
-            if (!main.beginVideo()) return fail("screen_unavailable", "Screen capture permission is unavailable.")
             var tracker = DdzTracker()
             var bidHand: List<String>? = null
             var lastHand: List<String>? = null
@@ -54,6 +54,9 @@ internal object JjDdzHint : PhoneTool {
                 if (now - started >= 3_600_000L) break
                 if (now - lastSeen >= 60_000L) { reason = "app_left"; break }
                 if (main.foreground() != JjDdzScreen.PACKAGE) {
+                    if (main.capture(JjDdzScreen.PACKAGE, JjDdzScreen.ROWS) == MainScreenPort.Capture.Unavailable) {
+                        reason = "screen_unavailable"; break
+                    }
                     lastKey = null
                     flashed = false
                     unreadableFlashed = false
@@ -62,12 +65,17 @@ internal object JjDdzHint : PhoneTool {
                 }
                 seen = true
                 lastSeen = now
-                val frame = main.rawFrame(JjDdzScreen.ROWS)
-                if (frame == null) {
-                    if (++noFrame >= 50) { reason = "screen_unavailable"; break }
-                    if (waitOrSteer { delay(200) } == null) { reason = "new_message"; break }
-                    continue
+                val shot = when (val capture = main.capture(JjDdzScreen.PACKAGE, JjDdzScreen.ROWS)) {
+                    is MainScreenPort.Capture.Ok -> capture
+                    MainScreenPort.Capture.Unavailable -> { reason = "screen_unavailable"; break }
+                    MainScreenPort.Capture.Skip -> {
+                        if (++noFrame >= 50) { reason = "screen_unavailable"; break }
+                        if (waitOrSteer { delay(1_000) } == null) { reason = "new_message"; break }
+                        continue
+                    }
                 }
+                val frame = shot.frame
+                if (frame == null) { reason = "screen_unavailable"; break }
                 if (main.foreground() != JjDdzScreen.PACKAGE) continue
                 val view = JjDdzScreen.read(frame)
                 if (view.turn != DdzSeat.Me) { flashed = false; unreadableFlashed = false }
@@ -78,18 +86,11 @@ internal object JjDdzHint : PhoneTool {
                 val handChanged = view.turn == DdzSeat.Me && (flashed || view.phase == DdzPhase.Call && bidFlashed) &&
                     handPixels != null && pixels != handPixels
                 if (table == null || key != lastKey || view.turn == DdzSeat.Me && needsHint || handChanged) {
-                    val shot = main.quickShot()
-                    if (shot == null) {
-                        if (++noFrame >= 50) { reason = "screen_unavailable"; break }
-                        if (waitOrSteer { delay(200) } == null) { reason = "new_message"; break }
-                        continue
-                    }
-                    if (main.foreground() != JjDdzScreen.PACKAGE) continue
-                    val cards = detect(advisor, shot)
+                    val cards = detect(advisor, shot.jpeg)
                     if (cards == null) {
                         if (view.turn == DdzSeat.Me && !flashed && !unreadableFlashed) unreadableFlashed = hud.flash("认不出")
                         if (++cardFailures >= 10) { reason = "service_down"; break }
-                        if (waitOrSteer { delay(200) } == null) { reason = "new_message"; break }
+                        if (waitOrSteer { delay((1_000L - (clock() - now)).coerceAtLeast(50)) } == null) { reason = "new_message"; break }
                         continue
                     }
                     cardFailures = 0
@@ -168,7 +169,7 @@ internal object JjDdzHint : PhoneTool {
                     }
                 }
                 if (hand.isNotEmpty() && !current.handUnsure) lastHand = hand.toList()
-                if (waitOrSteer { delay(200) } == null) { reason = "new_message"; break }
+                if (waitOrSteer { delay((1_000L - (clock() - now)).coerceAtLeast(50)) } == null) { reason = "new_message"; break }
             }
             return ToolExecution(okObj { put("hinted", hints); put("stopped", reason); put("seen", seen) })
         } catch (e: CancellationException) {
@@ -177,7 +178,7 @@ internal object JjDdzHint : PhoneTool {
         } finally {
             withContext(NonCancellable) {
                 if (cancelled) runCatching { hud.flash("斗地主提示已停止") }
-                try { main.endVideo() } finally { main.endWatch() }
+                main.endWatch()
             }
         }
     }
