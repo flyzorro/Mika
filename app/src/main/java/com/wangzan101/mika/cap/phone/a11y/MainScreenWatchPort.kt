@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityWindowInfo
+import com.wangzan101.mika.BuildConfig
 import com.wangzan101.mika.capsule.CapsuleController
 import com.wangzan101.mika.cap.phone.shell.HelperHub
 import com.wangzan101.mika.cap.phone.shell.ScreencapRaw
@@ -38,6 +39,7 @@ class MainScreenWatchPort(
     private val capsule: () -> CapsuleController?,
 ) : MainScreenPort, HintHud {
     override fun jjDumpDirectory() = context.getExternalFilesDir(null)?.resolve("jjdump")
+    override fun jjReplayDirectory() = if (BuildConfig.DEBUG) jjDumpDirectory() else null
     /** 上一次截图开始(或拿到图)的时刻;两张之间至少隔 [SHOT_INTERVAL_MS]。 */
     @Volatile private var lastShotAt = 0L
 
@@ -75,6 +77,13 @@ class MainScreenWatchPort(
 
     override suspend fun flash(text: String, ms: Long): Boolean =
         withContext(Dispatchers.Main.immediate) { capsule()?.flashHint(text, ms) ?: false }
+
+    override suspend fun show(text: String): Boolean =
+        withContext(Dispatchers.Main.immediate) { capsule()?.showHint(text) ?: false }
+
+    override suspend fun clear() {
+        withContext(Dispatchers.Main.immediate) { capsule()?.clearHint() }
+    }
 
     /** 用户主屏最上面那个 App;锁屏、有系统窗口盖着、读不出、或不止一个 App 窗口时为 null。 */
     override suspend fun foreground(): String? = withContext(Dispatchers.IO) {

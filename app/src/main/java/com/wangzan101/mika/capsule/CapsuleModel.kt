@@ -138,6 +138,7 @@ sealed interface CapsuleView {
         val conversationId: String? = null,
         val pill: Boolean = false,
         val widthEpoch: Int = 0,
+        val largeHint: Boolean = false,
     ) : CapsuleView
 }
 

@@ -72,8 +72,58 @@ internal object JjDdzScreen {
     private val LORD_BANDS = mapOf(DdzSeat.Left to (440..590), DdzSeat.Right to (1830..1960))
     private const val LORD_PIXELS = 40
 
+    private data class CountBadge(val x: Int, val y: Int, val tilt: Int, val minGreen: Int) {
+        fun start(width: Int, dy: Int) =
+            (x * width / 2412.0).roundToInt() - 24 + (dy * tilt * 0.22).roundToInt()
+    }
+
+    private val countLayouts = listOf(
+        CountBadge(307, 464, 1, 181) to CountBadge(2132, 464, -1, 181),
+        CountBadge(326, 474, 1, 148) to CountBadge(2151, 474, -1, 165),
+    )
+
     val ROWS = (listOf(TOP_ROW, BOTTOM_ROW) + CLOCK_ROWS + AGAIN_ROWS + listOf(903, 980) + LORD_ROWS +
         (448..490 step 2) + listOf(602, 690, 1050)).distinct()
+
+    /** Exact pixel bands used by the screen readers. Record the full rows used to scan for buttons. */
+    fun replayBands(width: Int): Map<Int, List<IntRange>> {
+        val scale = width / BASE_WIDTH
+        val byRow = mutableMapOf<Int, MutableList<IntRange>>()
+        fun add(y: Int, x0: Int, x1: Int) {
+            val band = maxOf(0, x0)..minOf(width - 1, x1)
+            if (!band.isEmpty()) byRow.getOrPut(y) { mutableListOf() } += band
+        }
+        for (y in listOf(TOP_ROW, BOTTOM_ROW) + AGAIN_ROWS + AUTO_ROWS) add(y, 0, width - 1)
+        for (y in CLOCK_ROWS) {
+            for (x in listOf(LEFT_CLOCK_X, RIGHT_CLOCK_X)) {
+                add(y, ((x - CLOCK_HALF) * scale).roundToInt(), ((x + CLOCK_HALF) * scale).roundToInt())
+            }
+        }
+        for (y in LORD_ROWS) {
+            for (band in LORD_BANDS.values) add(y, (band.first * scale).roundToInt(), (band.last * scale).roundToInt())
+        }
+        for ((left, right) in countLayouts) {
+            for (badge in listOf(left, right)) {
+                for (dy in -16..16 step 2) {
+                    val start = badge.start(width, dy)
+                    add(badge.y + dy, start, start + 48)
+                }
+            }
+        }
+        add(602, (724 * scale).roundToInt() - 34, (724 * scale).roundToInt() + 34)
+        add(690, (766 * scale).roundToInt() - 34, (766 * scale).roundToInt() + 34)
+        add(1050, 47 * width / 100, 55 * width / 100)
+        return byRow.mapValues { (_, ranges) ->
+            val merged = mutableListOf<IntRange>()
+            for (range in ranges.sortedBy { it.first }) {
+                val last = merged.lastOrNull()
+                if (last != null && range.first <= last.last + 1) {
+                    merged[merged.lastIndex] = last.first..maxOf(last.last, range.last)
+                } else merged += range
+            }
+            merged
+        }
+    }
 
     /** Choose an OCR frame, never a result on color alone. Horizontal stroke of our gold + / silver −. */
     fun payoutVisible(frame: RawFrame): Boolean {
@@ -111,12 +161,11 @@ internal object JjDdzScreen {
     /** 海景、船舷两种牌桌的剩牌立牌位置不同。两个数字都读清才用，单帧遮挡不能作补牌证据。 */
     fun counts(frame: RawFrame, includeZero: Boolean = true): Map<DdzSide, Int>? {
         if (frame.height != FRAME_HEIGHT || frame.width < frame.height) return null
-        fun badge(x: Int, y: Int, tilt: Int, minGreen: Int): Int? {
-            val cx = (x * frame.width / 2412.0).roundToInt()
+        fun badge(badge: CountBadge): Int? {
             val ink = Array(17) { row ->
                 val dy = row * 2 - 16
-                val start = cx - 24 + (dy * tilt * 0.22).roundToInt()
-                BooleanArray(49) { col -> (frame.pixel(start + col, y + dy) shr 8 and 255) > minGreen }
+                val start = badge.start(frame.width, dy)
+                BooleanArray(49) { col -> (frame.pixel(start + col, badge.y + dy) shr 8 and 255) > badge.minGreen }
             }
             val cols = DdzScreen.runs(49, gap = 1, minWidth = 3) { c -> ink.any { it[c] } }
             if (cols.size !in 1..2) return null
@@ -130,8 +179,7 @@ internal object JjDdzScreen {
         }
         fun layout(left: Int?, right: Int?) =
             if (left != null && right != null) mapOf(DdzSide.Left to left, DdzSide.Right to right) else null
-        return layout(badge(307, 464, 1, 181), badge(2132, 464, -1, 181))
-            ?: layout(badge(326, 474, 1, 148), badge(2151, 474, -1, 165))
+        return countLayouts.firstNotNullOfOrNull { (left, right) -> layout(badge(left), badge(right)) }
     }
 
     /** 清桌过场的两行橙色火光。爆炸也可能是四张炸弹，还要靠立牌区分。 */

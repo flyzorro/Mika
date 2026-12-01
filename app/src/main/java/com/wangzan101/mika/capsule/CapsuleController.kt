@@ -576,6 +576,16 @@ class CapsuleController(
         return true
     }
 
+    internal fun showHint(text: String): Boolean {
+        if (view == null || expanded) return false
+        showNote(text, CapsuleKind.Running, opensMika = false, ms = null, large = true)
+        return true
+    }
+
+    internal fun clearHint() {
+        if (note?.large == true) { clearNote(); fade() }
+    }
+
     /** 卡片展开着(用户正在 Mika 卡片里操作):这时截主屏没有意义。 */
     internal val cardOpen: Boolean get() = expanded
 
@@ -630,4 +640,4 @@ internal fun capsuleWindowVisibility(expanded: Boolean, cardOut: Boolean, closin
     CapsuleWindowVisibility(capsule = !expanded || !cardOut || closing, card = expanded)
 
 /** 胶囊上临时闪的一句:[kind] 定前面的标记(办好了是勾、没办成是叹号);[opensMika] 时点它打开 Mika;[id] 每句不同(胶囊按它重新定宽)。 */
-internal data class CapsuleNote(val text: String, val kind: CapsuleKind, val opensMika: Boolean, val id: Int)
+internal data class CapsuleNote(val text: String, val kind: CapsuleKind, val opensMika: Boolean, val id: Int, val large: Boolean = false)

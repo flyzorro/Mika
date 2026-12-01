@@ -6,6 +6,8 @@ package com.wangzan101.mika.core.screen.user
 interface MainScreenPort {
     /** JJ 看屏诊断记录目录；不可用时不保存。 */
     fun jjDumpDirectory(): java.io.File? = null
+    /** 整手逐帧回放目录，由宿主按构建类型或诊断设置启用。 */
+    fun jjReplayDirectory(): java.io.File? = null
     /**
      * 开始看屏:同一时间只允许一个看屏,已被占着时返回 false(调用方报 busy)。
      * 成功时由实现把悬浮胶囊挪到不挡牌桌的位置,结束由 [endWatch] 还原。

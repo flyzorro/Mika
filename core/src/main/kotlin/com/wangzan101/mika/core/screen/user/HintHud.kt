@@ -9,4 +9,8 @@ interface HintHud {
 
     /** 闪一句,最多 [ms] 毫秒;胶囊不在(关着、服务断了、Mika 在前台、锁屏)时返回 false。 */
     suspend fun flash(text: String, ms: Long = 2_500L): Boolean
+
+    /** 显示建议，直到 clear。 */
+    suspend fun show(text: String): Boolean = flash(text, Long.MAX_VALUE)
+    suspend fun clear() {}
 }

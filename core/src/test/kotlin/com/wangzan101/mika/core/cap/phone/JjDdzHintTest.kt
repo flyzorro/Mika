@@ -27,7 +27,7 @@ class JjDdzHintTest {
     }
 
     @Test fun unresolvedHistoryWaitsForNextDealOnce() = runTest {
-        assertEquals(listOf("不叫", "下一局开始提示", "不叫"),
+        assertEquals(listOf("不叫", "本局记牌出错，下局再提示", "不叫"),
             watchFrames(listOf("call_beach") + List(20) { "follow" } + listOf("call_beach")))
     }
 
@@ -343,6 +343,38 @@ class JjDdzHintTest {
                 toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
             assertEquals(listOf("下一局开始提示"), flashes)
         } finally { JjDdzHint.detect = oldDetect; JjDdzHint.advise = oldAdvise; JjDdzHint.clock = oldClock }
+    }
+
+    @Test fun persistentBidClearsOnOpponentTurnAndWatchEnd() = runTest {
+        fun frame(name: String): RawFrame {
+            val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/$name.jpg")!!)
+            return RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
+        }
+        val frames = listOf(frame("call_beach"), frame("left_turn"), frame("call_beach"))
+        var index = 0
+        val events = mutableListOf<String>()
+        val main = object : MainScreenPort {
+            override suspend fun beginWatch() = true
+            override suspend fun endWatch() = Unit
+            override suspend fun foreground() = "cn.jj"
+            override suspend fun capture(packageName: String) = MainScreenPort.Capture.Skip
+            override suspend fun capture(packageName: String, rows: List<Int>): MainScreenPort.Capture =
+                if (index == frames.size) MainScreenPort.Capture.Unavailable else MainScreenPort.Capture.Ok(byteArrayOf((index++).toByte()), frames[index - 1])
+        }
+        val hud = object : HintHud {
+            override val showing = true
+            override suspend fun flash(text: String, ms: Long) = true
+            override suspend fun show(text: String): Boolean { events += "show:$text"; return true }
+            override suspend fun clear() { events += "clear" }
+        }
+        val oldDetect = JjDdzHint.detect; val oldBid = JjDdzHint.bid; val oldClock = JjDdzHint.clock
+        try {
+            JjDdzHint.clock = { testScheduler.currentTime + 1 }
+            JjDdzHint.detect = { _, jpeg -> (0 until 17).map { i -> JjCard(if (jpeg[0].toInt() == 2 && i == 16) "Q" else DdzCards.RANKS[i / 2], 100.0 + i * 45, 770.0, 130.0 + i * 45, 850.0, 0.99) } }
+            JjDdzHint.bid = { _, _ -> PhoneDdzTurn.BidAdvice(0) }
+            JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject), toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
+            assertEquals(listOf("show:不叫", "clear", "show:不叫", "clear"), events)
+        } finally { JjDdzHint.detect = oldDetect; JjDdzHint.bid = oldBid; JjDdzHint.clock = oldClock }
     }
 
     @Test fun callFlashesOnceForSameTurn() = runTest {

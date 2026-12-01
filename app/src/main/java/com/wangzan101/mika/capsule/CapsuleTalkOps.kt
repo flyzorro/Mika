@@ -112,12 +112,12 @@ internal fun CapsuleController.editSpoken(text: String) {
     if (card?.let(CapsuleCards::input) != null) openInput()
 }
 
-internal fun CapsuleController.showNote(text: String, kind: CapsuleKind, opensMika: Boolean, ms: Long) {
+internal fun CapsuleController.showNote(text: String, kind: CapsuleKind, opensMika: Boolean, ms: Long?, large: Boolean = false) {
     resetTaps()
-    note = CapsuleNote(text, kind, opensMika, ++noteCount)
+    note = CapsuleNote(text, kind, opensMika, ++noteCount, large)
     wake()
     noteJob?.cancel()
-    noteJob = scope.launch {
+    noteJob = if (ms == null) null else scope.launch {
         delay(ms)
         note = null
         fade()

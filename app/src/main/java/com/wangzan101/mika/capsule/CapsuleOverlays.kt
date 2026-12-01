@@ -66,7 +66,7 @@ internal fun CapsuleController.CapsuleOverlay() {
     if (card != null && cardOut && !closing) return
     val n = note
     val v = if (n == null || shown.kind == CapsuleKind.HandedOver) shown
-        else shown.copy(kind = n.kind, text = n.text, detail = null, count = 0, needCount = 0, pill = true, widthEpoch = -n.id)
+        else shown.copy(kind = n.kind, text = n.text, detail = null, count = 0, needCount = 0, pill = true, widthEpoch = -n.id, largeHint = n.large)
     if (edgeHidden) {
         MikaTheme(reduceMotion = animationsOff(context)) {
             CapsuleEdgeContent(dock.side, alpha) {
