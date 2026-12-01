@@ -33,13 +33,12 @@ internal object JjDdzHint : PhoneTool {
         var hintVisible = false
         suspend fun clearHint() { if (hintVisible) { hud.clear(); hintVisible = false } }
         val session = JjDdzTurn.Session(advisor, Int.MAX_VALUE, dumpDirectory = main::jjDumpDirectory)
-        val replay = JjHintReplay(main::jjDumpDirectory)
         try {
+            val replay = runCatching { main.jjReplayDirectory() }.getOrNull()?.let { directory -> JjHintReplay { directory } }
             var myTurnHand: List<String>? = null
             var myTurnPhase: DdzPhase? = null
-            var pendingAction: List<String>? = null
-            var pendingHand: List<String>? = null
-            var pendingHistory = 0
+            var lastTrackedHand: List<String>? = null
+            var pendingMove: DdzTracker.ObservedMove? = null
             var flashed = false
             var unreadableFlashed = false
             var bidFlashed = false
@@ -98,9 +97,12 @@ internal object JjDdzHint : PhoneTool {
                 session.lastPhase = view.phase
                 session.rememberShot(shot.jpeg)
                 var cardsJson: String? = null
-                val cards = withContext(JjCardsResponse { cardsJson = it }) { detect(advisor, shot.jpeg) }
+                val cards = if (replay == null) detect(advisor, shot.jpeg)
+                    else withContext(JjCardsResponse { cardsJson = it }) { detect(advisor, shot.jpeg) }
                 val replayHand = session.handLog?.index
-                withContext(kotlinx.coroutines.Dispatchers.IO) { replay.record(replayHand, now, frame, cards, cardsJson) }
+                if (replay != null) withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    replay.record(replayHand, now, frame, cards, cardsJson)
+                }
                 if (cards == null) {
                     session.handLog?.failure("cards_error")
                     if (view.turn == DdzSeat.Me && !flashed && !unreadableFlashed) unreadableFlashed = hud.flash("认不出")
@@ -148,8 +150,8 @@ internal object JjDdzHint : PhoneTool {
                         JjDdzTurn.newHand(session, current)
                         myTurnHand = null
                         myTurnPhase = null
-                        pendingAction = null
-                        pendingHand = null
+                        lastTrackedHand = null
+                        pendingMove = null
                         if (observedDeal) sawCall = true
                     }
                     else {
@@ -168,8 +170,9 @@ internal object JjDdzHint : PhoneTool {
                     JjDdzTurn.newHand(session, current)
                     session.lastRanks = null
                     myTurnHand = null
-                    pendingAction = null
-                    pendingHand = null
+                    myTurnPhase = null
+                    lastTrackedHand = null
+                    pendingMove = null
                     bidFlashed = false
                     incompleteFlashed = false
                 }
@@ -179,10 +182,11 @@ internal object JjDdzHint : PhoneTool {
                     bidFlashed = false
                     incompleteFlashed = false
                     myTurnHand = null
-                    pendingAction = null
-                    pendingHand = null
+                    myTurnPhase = null
+                    lastTrackedHand = null
+                    pendingMove = null
                 }
-                if (session.handLog?.index != replayHand) {
+                if (replay != null && session.handLog?.index != replayHand) {
                     withContext(kotlinx.coroutines.Dispatchers.IO) { replay.record(session.handLog?.index, now, frame, cards, cardsJson) }
                 }
                 val activeTracker = session.tracker!!
@@ -190,44 +194,49 @@ internal object JjDdzHint : PhoneTool {
                     val playing = view.phase == DdzPhase.Lead || view.phase == DdzPhase.Follow ||
                         DdzSide.entries.any { current.seen(it) is DdzSeen.Cards }
                     if (!sawCall && playing) activeTracker.fail(DdzSessionReason.JOINED_MID_GAME)
-                    val previous = myTurnHand
-                    if (previous != null && !current.handUnsure && validHand(hand)) {
+                    val stableHand = !current.handUnsure && validHand(hand)
+                    val previous = myTurnHand ?: lastTrackedHand
+                    if (pendingMove == null && previous != null && stableHand) {
                         val remaining = hand.toMutableList()
                         val played = previous.filter { if (it in remaining) { remaining.remove(it); false } else true }
+                        val shown = (current.mine as? DdzSeen.Cards)?.ranks
+                        // 截图可能完全错过我的按钮。此时需要桌上的自出牌与手牌差额相符。
+                        val confirmedPlay = played.isNotEmpty() &&
+                            (myTurnHand != null || remaining.isEmpty() && played.sorted() == shown?.sorted())
                         val confirmedPass = view.turn != DdzSeat.Me && current.mine == DdzSeen.Pass && myTurnPhase == DdzPhase.Follow
-                        if (played.isNotEmpty() || confirmedPass) {
-                            if (remaining.isNotEmpty()) activeTracker.fail("hand_drift")
-                            else {
-                                pendingAction = played
-                                pendingHand = hand.toList()
-                                pendingHistory = activeTracker.history.size
-                            }
+                        if (confirmedPlay || confirmedPass) {
+                            if (remaining.isNotEmpty()) activeTracker.fail(DdzSessionReason.HAND_DRIFT)
+                            else pendingMove = DdzTracker.ObservedMove(played, hand, activeTracker.history.size)
                             myTurnHand = null
+                            myTurnPhase = null
                             clearHint()
                             flashed = false
                         }
                     }
                     // 人已经出牌，但前一家还在读稳：保留证据，等 tracker 轮到我再记，不能判手牌漂移。
                     fun recordPending() {
-                        val action = pendingAction ?: return
-                        val recorded = (pendingHistory until activeTracker.history.size)
+                        val move = pendingMove ?: return
+                        val recorded = (move.since until activeTracker.history.size)
                             .firstOrNull { activeTracker.confirmedSeats.getOrNull(it) == DdzSeat.Me }
                         if (recorded != null) {
-                            if (activeTracker.history[recorded].sorted() != action.sorted()) activeTracker.fail("hand_drift")
+                            if (activeTracker.history[recorded].sorted() != move.cards.sorted()) activeTracker.fail(DdzSessionReason.HAND_DRIFT)
                         } else {
                             if (!activeTracker.ready()) return
-                            activeTracker.mine(action, pendingHand)
+                            activeTracker.mine(move.cards, move.hand)
                         }
-                        session.expectedHand = pendingHand
+                        session.expectedHand = move.hand
                         session.acted = true
-                        pendingAction = null
-                        pendingHand = null
+                        pendingMove = null
                     }
                     recordPending()
                     if (!current.handUnsure) session.lastRanks = hand.toList()
                     if (view.phase != DdzPhase.Result) session.handLog?.tableShot = shot.jpeg
-                    JjDdzTurn.observeFrame(session, current, view, clock(), JjDdzScreen.counts(frame, includeZero = false))
+                    JjDdzTurn.observeFrame(session, current, view, clock(), JjDdzScreen.counts(frame, includeZero = false), pendingMove)
                     recordPending()
+                    // 缩牌动画可早于自出牌框；保留和已记历史张数相符的上一副手牌。
+                    if (stableHand && activeTracker.landlord != null && hand.size == activeTracker.remainingBeforePlay(DdzSeat.Me)) {
+                        lastTrackedHand = hand
+                    }
                 }
                 if (activeTracker.broken != null && !incompleteFlashed) {
                     clearHint()

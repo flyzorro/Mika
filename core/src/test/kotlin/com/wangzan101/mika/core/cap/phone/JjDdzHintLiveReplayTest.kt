@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -87,6 +88,63 @@ class JjDdzHintLiveReplayTest {
     /** 指向设备拉回的 hint-replay-*.gz，即可在测试中回放整手。 */
     internal suspend fun TestScope.watchReplayFile(file: java.io.File): Pair<List<String>, List<String>> =
         watch(JjHintReplay.read(file).map { Sample(it.frame, it.cards.orEmpty(), at = it.at, failed = it.cards == null) })
+
+    private fun recorded(name: String): List<Sample> =
+        JjHintReplay.read(javaClass.getResourceAsStream("/ddz-jj/$name.gz")!!).map {
+            Sample(it.frame, it.cards.orEmpty(), at = it.at, failed = it.cards == null)
+        }
+
+    private fun assertTracked(flashes: List<String>) {
+        assertFalse("flashes=$flashes", "本局记牌出错，下局再提示" in flashes || "下一局开始提示" in flashes)
+    }
+
+    @Test fun bigJokerIsRecordedAfterSingleFrameOfMyButtons() = runTest {
+        // 第 11 手：我出大王时左家的不出还在读稳，接着两家不出，我再领出。
+        val (flashes, requests) = watch(recorded("fast-bj-play"))
+        assertTracked(flashes)
+        assertEquals(
+            """[["3","3"],["8","8"],["10","10"],["K","K"],["A","A"],[],[],["10"],["K"],["2"],["SJ"],[],["BJ"],[],[]]""",
+            Json.parseToJsonElement(requests.last()).jsonObject.getValue("history").toString(),
+        )
+    }
+
+    @Test fun myQueenFollowsLeftPlayThatSettlesAfterIPlay() = runTest {
+        // 第 13 手：左家的 4 刚读稳，右家闹钟已经亮，我的 Q 应排在两家之间。
+        val (flashes, requests) = watch(recorded("queued-q-play"))
+        assertTracked(flashes)
+        assertEquals(
+            """[["3"],["4"],["Q"],["K"],["SJ"],[],["BJ"],[],[],["Q"],[]]""",
+            Json.parseToJsonElement(requests.last()).jsonObject.getValue("history").toString(),
+        )
+    }
+
+    @Test fun visiblePlayConfirmsHandDifferenceWhenMyButtonsAreMissed() = runTest {
+        // 模拟第 9 手采样缺口：跳过第 13 手实录的三张跟牌按钮帧，仍能从桌面 Q 和手牌差额确认自出。
+        val samples = recorded("queued-q-play").filterIndexed { index, _ -> index !in 11..13 }
+        val (flashes, requests) = watch(samples)
+        assertTracked(flashes)
+        assertEquals(
+            """[["3"],["4"],["Q"],["K"],["SJ"],[],["BJ"],[],[],["Q"],[]]""",
+            Json.parseToJsonElement(requests.last()).jsonObject.getValue("history").toString(),
+        )
+    }
+
+    @Test fun doublePassBeforeTableClearsIsRecordedInOrder() = runTest {
+        // 第 14 手：左家和我快速过 KK，气泡清掉后右家领 4。
+        val (flashes, requests) = watch(recorded("fast-double-pass"))
+        assertTracked(flashes)
+        assertEquals(
+            """[["3","3"],["5","5"],["7","7"],["J","J"],["K","K"],[],[],["4"],["J"]]""",
+            Json.parseToJsonElement(requests.last()).jsonObject.getValue("history").toString(),
+        )
+    }
+
+    @Test fun smallJokerPrecedesThePassOnTheNextTurn() = runTest {
+        // 第 17 手：先以小王压 2，再对大王过牌。左家接着领顺子时仍有提示。
+        val (flashes, _) = watch(recorded("queued-sj-play"))
+        assertTracked(flashes)
+        assertEquals("不出", flashes.last())
+    }
 
     @Test fun recordedFileCanDriveHintWatch() = runTest {
         val dir = java.nio.file.Files.createTempDirectory("jj-watch-replay").toFile()

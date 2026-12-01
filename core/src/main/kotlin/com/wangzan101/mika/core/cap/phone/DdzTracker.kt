@@ -24,6 +24,9 @@ internal class DdzTracker(
     private val settling: DdzSettlingPolicy = DdzSettlingPolicy.SINGLE,
     private val onBroken: ((String) -> Unit)? = null,
 ) {
+    /** 用户在上一家尚未读稳时已经完成的动作。 */
+    internal data class ObservedMove(val cards: List<String>, val hand: List<String>, val since: Int)
+
     var landlord: DdzSeat? = null
         private set
     var bottom: List<String>? = null
@@ -81,6 +84,7 @@ internal class DdzTracker(
     private var jjRepeatedPlay: ((DdzSide, List<String>) -> Boolean)? = null
     private var jjRetriesExpired = false
     private var jjCanRecordMyPass: ((List<String>) -> Boolean)? = null
+    private var jjObservedMove: ObservedMove? = null
     private val jjPendingBoxes = mutableMapOf<DdzSeat, List<JjCard>>()
     private val jjMaskedReads = mutableMapOf<DdzSeat, List<String>>()
     /**
@@ -110,6 +114,7 @@ internal class DdzTracker(
         opponentPlayedAfterMine: Boolean = false,
         jjCounts: Map<DdzSide, Int>? = null,
         canRecordMyPass: ((List<String>) -> Boolean)? = null,
+        observedMove: ObservedMove? = null,
     ) {
         if (broken != null) return
         val checkHand = if (checkOpponentDeck) hand() else null
@@ -118,6 +123,10 @@ internal class DdzTracker(
         jjRepeatedPlay = repeatedOpponentPlay
         jjRetriesExpired = expireOpponentDeckRetries
         jjCanRecordMyPass = canRecordMyPass
+        jjObservedMove = observedMove?.takeIf { move ->
+            move.hand.size + move.cards.size == remainingBeforePlay(DdzSeat.Me) &&
+                confirmedSeats.drop(move.since).none { it == DdzSeat.Me }
+        }
         if (jjBoxes == null) jjPendingBoxes.clear()
         frameNo++
         // 轮到我要连着两帧:炸弹的特效会让一帧像是我的按钮,当成轮到我又走开,就会给我记一手不出
@@ -125,7 +134,7 @@ internal class DdzTracker(
         val turn = if (rawTurn == DdzSeat.Me && meFrames < settling.meFrames) null else rawTurn
         if (turn != lastTurn) { note("t=${turn?.name ?: "-"}"); lastTurn = turn }
         // 补记完右家不出、左家这一手以后,闹钟一路走过来,到我才算这一轮真的轮到我了
-        if (awaitMeAfterInfer && turn == DdzSeat.Me) awaitMeAfterInfer = false
+        if (awaitMeAfterInfer && (turn == DdzSeat.Me || jjObservedMove != null)) awaitMeAfterInfer = false
         val read2 = counts()
         for (side in DdzSide.entries) {
             val seat = seatOf(side)
@@ -223,17 +232,21 @@ internal class DdzTracker(
         // 我出的牌没人要得起:两家都被秒过(闹钟没在他们头上停过),又轮到我先出。两家都摆着「不出」,
         // 就不是我刚出完、按钮还留着的那几帧(那时桌上没有他们的「不出」)
         if (turn == DdzSeat.Me && !leftMe && leading && read(DdzSide.Left) == DdzSeen.Pass && read(DdzSide.Right) == DdzSeen.Pass) leftMe = true
-        if (turn == DdzSeat.Me && !leftMe) {
+        if (turn == DdzSeat.Me && !leftMe && jjObservedMove == null) {
             // 我刚出完、按钮还留着的那几帧桌上还没有两家的「不出」。但我出的这一轮两家都要不起、
             // 又轮到我领出时,只要有一家亮着「不出」、另一家也读不到牌,这一轮就已经转完了
             // (闹钟可能从右家直接跳回我,waiting 里一家都没有),放行给下面的 advance 按顺序补记。
             if (!(leading && lastNonEmptyWasMine() && othersPassedSinceMyLead(read))) return
         }
+        // 真人可能在按钮只被截到一帧时就完成动作。按顺序排进我的回合，再接着处理实际闹钟。
+        val sawMyMove = jjObservedMove != null
+        if (sawMyMove && active != DdzSeat.Me && waiting.none { it.first == DdzSeat.Me }) advance(DdzSeat.Me)
         // 我方先出且上一手有效牌是我出的,轮到我前的每家都只能是不出;不等出牌区读稳
         inferOwnLeadPasses(turn, leading)
         // 还等着右家,左家却已经亮出压上来的新一手:右家这一下不出,只是「不出」没读到(见 [inferRightPassBeforeLeftPlay])
         if ((turn == null || turn == DdzSeat.Right) && inferRightPassBeforeLeftPlay(read)) return
         resolve(seen, jjCounts)
+        if (sawMyMove && (awaitingRocketLead || turn == DdzSeat.Me && !leftMe)) return
         // 闹钟已经在这个最后出牌的人这里(没有走动的这一步):先记下,等他下一步动作再判中间各家
         if (turn != null && turn == active && advanceLeaderAwait(turn, read)) resolve(seen, jjCounts)
         // 张数少了的那家出过牌了:闹钟还没离开他(出得太快、清桌太快)也当他这一手出完,马上读
@@ -474,8 +487,7 @@ internal class DdzTracker(
         while (waiting.isNotEmpty()) {
             val seat = waiting.first().first
             if (seat == DdzSeat.Me) {
-                if (!mayPass()) return
-                record(seat, emptyList())
+                if (!recordWaitingMine()) return
                 waiting.removeFirst()
                 lastSeen -= seat
                 continue
@@ -875,6 +887,7 @@ internal class DdzTracker(
         unsureThisTrick -= seat
         history += cards.toList()
         confirmedSeats += seat
+        if (seat == DdzSeat.Me) jjObservedMove = null
         jjPendingBoxes -= seat
         if (cards.isNotEmpty()) {
             lastPlay[seat] = cards.toList()
@@ -999,8 +1012,7 @@ internal class DdzTracker(
         while (waiting.isNotEmpty()) {
             val (seat, tries) = waiting.first()
             if (seat == DdzSeat.Me) {
-                if (!mayPass()) return
-                record(seat, emptyList())
+                if (!recordWaitingMine()) return
                 waiting.removeFirst()
                 continue
             }
@@ -1083,6 +1095,8 @@ internal class DdzTracker(
             waiting.removeFirst()
             lastSeen -= seat
         }
+        val move = jjObservedMove
+        if (move != null && ready()) mine(move.cards, move.hand)
     }
 
     /**
@@ -1144,8 +1158,15 @@ internal class DdzTracker(
     private fun trickLead(): DdzSnapshotRecovery.Move? =
         trickLeaderIndex()?.let { DdzSnapshotRecovery.classify(history[it]) }
 
+    private fun recordWaitingMine(): Boolean {
+        val move = jjObservedMove
+        if (move == null && !mayPass()) return false
+        record(DdzSeat.Me, move?.cards.orEmpty())
+        return true
+    }
+
     private fun mayPass(cards: List<String>? = trickLeaderIndex()?.let(history::get)): Boolean =
-        jjCanRecordMyPass?.let { check -> cards != null && check(cards) } ?: true
+        jjObservedMove?.cards?.isEmpty() ?: (jjCanRecordMyPass?.let { check -> cards != null && check(cards) } ?: true)
 
     private fun seatOf(side: DdzSide) = if (side == DdzSide.Left) DdzSeat.Left else DdzSeat.Right
 

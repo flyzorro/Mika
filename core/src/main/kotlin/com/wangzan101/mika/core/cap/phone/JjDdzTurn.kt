@@ -453,11 +453,14 @@ internal object JjDdzTurn {
     private fun DdzPhase.mine() = this == DdzPhase.Call || this == DdzPhase.Lead || this == DdzPhase.Follow
 
     /** 逐帧记牌、底牌与地主校验，供自动打法和主屏提示共用。 */
-    internal fun observeFrame(s: Session, table: JjTable, view: JjView, decisionAt: Long, counts: Map<DdzSide, Int>?) {
+    internal fun observeFrame(
+        s: Session, table: JjTable, view: JjView, decisionAt: Long, counts: Map<DdzSide, Int>?,
+        observedMove: DdzTracker.ObservedMove? = null,
+    ) {
         val tracker = s.tracker ?: return
         val settleExpired = view.phase.mine() && !s.acted && s.settleSince != 0L && decisionAt - s.settleSince >= SETTLE_MS
         val before = tracker.history.size
-        observe(s, table, view, settleExpired, counts)
+        observe(s, table, view, settleExpired, counts, observedMove)
         if (settleExpired && !tracker.ready() && tracker.history.asSequence().drop(before).any { DdzCards.UNKNOWN in it }) {
             s.settleSince = decisionAt
         }
@@ -500,6 +503,7 @@ internal object JjDdzTurn {
 
     internal fun observe(
         s: Session, table: JjTable, view: JjView, settleExpired: Boolean = false, counts: Map<DdzSide, Int>? = null,
+        observedMove: DdzTracker.ObservedMove? = null,
     ) {
         val tracker = s.tracker!!
         if (tracker.awaitingRocketLead) {
@@ -568,6 +572,7 @@ internal object JjDdzTurn {
             opponentPlayedAfterMine = opponentPlayedAfterMine,
             jjCounts = counts.takeUnless { table.handUnsure },
             canRecordMyPass = { cards -> table.mine == DdzSeen.Pass || s.mustPass(table, cards) },
+            observedMove = observedMove,
         )
         // 刚读定炸前那一家的不出，队头才轮到炸家。这一帧可能是新领出的最后一帧。
         if (s.rocketGap != null && tracker.history.size > before) {
