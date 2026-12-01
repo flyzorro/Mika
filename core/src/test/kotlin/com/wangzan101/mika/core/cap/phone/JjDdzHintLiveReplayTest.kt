@@ -173,8 +173,11 @@ class JjDdzHintLiveReplayTest {
     }
 
     @Test fun visiblePlayConfirmsHandDifferenceWhenMyButtonsAreMissed() = runTest {
-        // 模拟第 9 手采样缺口：跳过第 13 手实录的三张跟牌按钮帧，仍能从桌面 Q 和手牌差额确认自出。
-        val samples = recorded("queued-q-play").filterIndexed { index, _ -> index !in 11..13 }
+        // 跳过第一次跟牌按钮，仍能从桌面 Q 和手牌差额确认自出。
+        val frames = recorded("queued-q-play")
+        fun follow(sample: Sample) = JjDdzScreen.read(sample.frame).phase == DdzPhase.Follow
+        val before = frames.takeWhile { !follow(it) }
+        val samples = before + frames.drop(before.size).dropWhile(::follow)
         val (flashes, requests) = watch(samples)
         assertTracked(flashes)
         assertEquals(
@@ -195,7 +198,9 @@ class JjDdzHintLiveReplayTest {
 
     @Test fun smallJokerPrecedesThePassOnTheNextTurn() = runTest {
         // 第 17 手：先以小王压 2，再对大王过牌。左家接着领顺子时仍有提示。
-        val (flashes, _) = watch(recorded("queued-sj-play"))
+        val frames = recorded("queued-sj-play")
+        assertTrue(frames.any { JjCards.table(it.cards, it.frame.width).mine == DdzSeen.Cards(listOf("SJ")) })
+        val (flashes, _) = watch(frames)
         assertTracked(flashes)
         assertEquals("不出", flashes.last())
     }
