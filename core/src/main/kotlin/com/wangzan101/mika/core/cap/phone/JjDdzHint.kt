@@ -118,7 +118,7 @@ internal object JjDdzHint : PhoneTool {
                 if (view.phase != DdzPhase.Call && view.phase != DdzPhase.Lead && view.phase != DdzPhase.Follow) session.acted = false
                 if (view.turn == DdzSeat.Left || view.turn == DdzSeat.Right) session.settleSince = 0
                 if (hand.isEmpty()) {
-                    if (view.turn == DdzSeat.Me && !unreadableFlashed) unreadableFlashed = hud.flash("认不出")
+                    if (view.turn == DdzSeat.Me && !hintVisible && !unreadableFlashed) unreadableFlashed = hud.flash("认不出")
                     JjDdzTurn.observeClearedTable(session, current, view, JjDdzScreen.counts(frame, includeZero = false), JjDdzScreen.explosion(frame))
                     if (++session.noHand == 6 && session.tracker != null) {
                         clearHint()
@@ -296,7 +296,7 @@ internal object JjDdzHint : PhoneTool {
                             val play = (root?.get("play") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                             if (error != null) Unit
                             else if (play == null || view.phase == DdzPhase.Lead && play.isEmpty() || !validPlay(hand, play)) {
-                                if (!unreadableFlashed) unreadableFlashed = hud.flash("认不出")
+                                if (!hintVisible && !unreadableFlashed) unreadableFlashed = hud.flash("认不出")
                             } else {
                                 val text = if (play.isEmpty()) "不出" else "出 ${play.joinToString("") { when (it) { "SJ" -> "小王"; "BJ" -> "大王"; else -> it } }}"
                                 if (hud.show(text)) {
