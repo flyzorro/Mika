@@ -4,6 +4,18 @@ package com.wangzan101.mika.core.screen.user
  * 用户主屏(不是 Mika 的虚拟屏)此刻的样子:前台是哪个 App、能不能截一张画面。
  */
 interface MainScreenPort {
+    /** 启动主屏视频流；不支持或授权失败时返回 false，不回退到无障碍截图。 */
+    suspend fun beginVideo(): Boolean = false
+
+    /** 读取视频流的像素行；画面暂不可用时返回 null。 */
+    suspend fun rawFrame(rows: List<Int>): com.wangzan101.mika.core.screen.uistate.RawFrame? = null
+
+    /** 读取视频流的 JPEG；画面暂不可用时返回 null。 */
+    suspend fun quickShot(): ByteArray? = null
+
+    /** 关闭主屏视频流。 */
+    suspend fun endVideo() = Unit
+
     /**
      * 开始看屏:同一时间只允许一个看屏,已被占着时返回 false(调用方报 busy)。
      * 成功时由实现把悬浮胶囊挪到不挡牌桌的位置,结束由 [endWatch] 还原。

@@ -31,6 +31,10 @@ class MainScreenWatchPort(
     private val appAccess: AppAccessPolicy,
     private val capsule: () -> CapsuleController?,
 ) : MainScreenPort, HintHud {
+    override suspend fun beginVideo(): Boolean = appAccess.current().canShare("cn.jj") && MainScreenVideo.start(context)
+    override suspend fun rawFrame(rows: List<Int>) = if (appAccess.current().canShare("cn.jj")) MainScreenVideo.raw(rows) else null
+    override suspend fun quickShot() = if (appAccess.current().canShare("cn.jj")) MainScreenVideo.jpeg() else null
+    override suspend fun endVideo() = MainScreenVideo.stop(context)
     /** 上一次截图开始(或拿到图)的时刻;两张之间至少隔 [SHOT_INTERVAL_MS]。 */
     @Volatile private var lastShotAt = 0L
 

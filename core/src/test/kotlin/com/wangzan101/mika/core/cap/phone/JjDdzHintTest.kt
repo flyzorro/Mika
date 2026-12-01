@@ -1,0 +1,245 @@
+package com.wangzan101.mika.core.cap.phone
+
+import com.wangzan101.mika.core.assembly.toolDispatcher
+import com.wangzan101.mika.core.screen.user.HintHud
+import com.wangzan101.mika.core.screen.user.MainScreenPort
+import com.wangzan101.mika.core.screen.uistate.RawFrame
+import com.wangzan101.mika.core.tool.Args
+import com.wangzan101.mika.core.tool.FakeScreen
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import javax.imageio.ImageIO
+
+class JjDdzHintTest {
+    private suspend fun TestScope.watchFrames(names: List<String>, unreadable: Boolean = false): List<String> {
+        val frames = names.map { name ->
+            val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/$name.jpg")!!)
+            RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
+        }
+        var index = 0
+        val main = object : MainScreenPort {
+            override suspend fun beginWatch() = true
+            override suspend fun endWatch() = Unit
+            override suspend fun beginVideo() = true
+            override suspend fun rawFrame(rows: List<Int>) = frames[index.coerceAtMost(frames.lastIndex)]
+            override suspend fun quickShot() = byteArrayOf(1)
+            override suspend fun foreground() = if (index < frames.size) "cn.jj" else "other"
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+        }
+        val flashes = mutableListOf<String>()
+        val hud = object : HintHud {
+            override val showing = true
+            override suspend fun flash(text: String, ms: Long): Boolean { flashes += text; return true }
+        }
+        val oldDetect = JjDdzHint.detect
+        val oldClock = JjDdzHint.clock
+        try {
+            JjDdzHint.clock = { testScheduler.currentTime }
+            JjDdzHint.detect = { _, _ ->
+                val name = names[index++]
+                if (unreadable) emptyList() else (0 until 17).map { i ->
+                    JjCard(DdzCards.RANKS[i / 2], 100.0 + i * 45, 770.0, 130.0 + i * 45, 850.0, 0.99)
+                } + if (name == "follow") listOf(JjCard("3", 1600.0, 200.0, 1630.0, 280.0, 0.99)) else emptyList()
+            }
+            JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
+                toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
+            return flashes
+        } finally { JjDdzHint.detect = oldDetect; JjDdzHint.clock = oldClock }
+    }
+
+    @Test fun onlyPassFlashesOnce() = runTest {
+        assertEquals(listOf("≈不出"), watchFrames(listOf("only_pass", "only_pass")))
+    }
+
+    @Test fun leadWithUntrackedHistoryIsApproximate() = runTest {
+        assertEquals(listOf("≈出 33"), watchFrames(listOf("lead", "lead")))
+    }
+
+    @Test fun followFlashesOnce() = runTest {
+        assertEquals(listOf("≈出 4"), watchFrames(listOf("follow", "follow")))
+    }
+
+    @Test fun opponentTurnNeverFlashes() = runTest {
+        assertEquals(emptyList<String>(), watchFrames(listOf("left_turn", "right_turn")))
+    }
+
+    @Test fun unreadableHandNeverSuggestsAction() = runTest {
+        assertEquals(listOf("认不出"), watchFrames(listOf("lead"), unreadable = true))
+    }
+
+    @Test fun permissionDenialReleasesWatchWithoutScreenshot() = runTest {
+        var ended = false
+        val main = object : MainScreenPort {
+            override suspend fun beginWatch() = true
+            override suspend fun endWatch() { ended = true }
+            override suspend fun foreground(): String? = null
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+        }
+        val hud = object : HintHud {
+            override val showing = true
+            override suspend fun flash(text: String, ms: Long) = true
+        }
+        val result = JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
+            toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
+        assertEquals("screen_unavailable", result.content["error"]?.toString()?.trim('"'))
+        assertEquals(true, ended)
+    }
+
+    @Test fun cancellationReleasesVideoAndWatch() = runTest {
+        var ended = false
+        var stoppedVideo = false
+        val main = object : MainScreenPort {
+            override suspend fun beginWatch() = true
+            override suspend fun endWatch() { ended = true }
+            override suspend fun beginVideo() = true
+            override suspend fun endVideo() { stoppedVideo = true }
+            override suspend fun foreground() = "other"
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+        }
+        val hud = object : HintHud {
+            override val showing = true
+            override suspend fun flash(text: String, ms: Long) = true
+        }
+        val task = launch {
+            JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
+                toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
+        }
+        runCurrent()
+        task.cancelAndJoin()
+        assertEquals(true, stoppedVideo)
+        assertEquals(true, ended)
+    }
+
+    @Test fun repeatedCardServiceFailuresStopWatch() = runTest {
+        val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/lead.jpg")!!)
+        val frame = RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
+        val main = object : MainScreenPort {
+            override suspend fun beginWatch() = true
+            override suspend fun endWatch() = Unit
+            override suspend fun beginVideo() = true
+            override suspend fun foreground() = "cn.jj"
+            override suspend fun rawFrame(rows: List<Int>) = frame
+            override suspend fun quickShot() = byteArrayOf(1)
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+        }
+        val hud = object : HintHud {
+            override val showing = true
+            override suspend fun flash(text: String, ms: Long) = true
+        }
+        val oldDetect = JjDdzHint.detect
+        val oldClock = JjDdzHint.clock
+        try {
+            JjDdzHint.clock = { testScheduler.currentTime }
+            JjDdzHint.detect = { _, _ -> null }
+            val result = JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
+                toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
+            assertEquals("service_down", result.content["stopped"]?.toString()?.trim('"'))
+        } finally { JjDdzHint.detect = oldDetect; JjDdzHint.clock = oldClock }
+    }
+
+    @Test fun timeoutAndLeavingGameStopWatch() = runTest {
+        val main = object : MainScreenPort {
+            override suspend fun beginWatch() = true
+            override suspend fun endWatch() = Unit
+            override suspend fun beginVideo() = true
+            override suspend fun foreground() = "other"
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+        }
+        val hud = object : HintHud {
+            override val showing = true
+            override suspend fun flash(text: String, ms: Long) = true
+        }
+        val oldClock = JjDdzHint.clock
+        try {
+            JjDdzHint.clock = { testScheduler.currentTime }
+            val args = Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject)
+            val ctx = toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx
+            val left = JjDdzHint.execute(args, ctx)
+            assertEquals("app_left", left.content["stopped"]?.toString()?.trim('"'))
+            var reads = 0
+            JjDdzHint.clock = { if (++reads <= 2) 0 else 3_600_000L }
+            val timeout = JjDdzHint.execute(args, ctx)
+            assertEquals("timeout", timeout.content["stopped"]?.toString()?.trim('"'))
+        } finally { JjDdzHint.clock = oldClock }
+    }
+
+    @Test fun missedTurnAndHandDriftStillSuggestApproximately() = runTest {
+        val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/lead.jpg")!!)
+        val frame = RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
+        var calls = 0
+        val main = object : MainScreenPort {
+            override suspend fun beginWatch() = true
+            override suspend fun endWatch() = Unit
+            override suspend fun beginVideo() = true
+            override suspend fun foreground() = if (calls < 2) "cn.jj" else "other"
+            override suspend fun rawFrame(rows: List<Int>) = frame
+            override suspend fun quickShot() = byteArrayOf(1)
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+        }
+        val flashes = mutableListOf<String>()
+        val hud = object : HintHud {
+            override val showing = true
+            override suspend fun flash(text: String, ms: Long): Boolean { flashes += text; return true }
+        }
+        val oldDetect = JjDdzHint.detect
+        val oldAdvise = JjDdzHint.advise
+        val oldClock = JjDdzHint.clock
+        try {
+            JjDdzHint.clock = { testScheduler.currentTime }
+            JjDdzHint.advise = { _, _ -> """{"play":["3"]}""" }
+            JjDdzHint.detect = { _, _ ->
+                calls++
+                (if (calls == 1) 0 until 20 else 1 until 20).map { i ->
+                    JjCard(DdzCards.RANKS[i / 2], 100.0 + i * 45, 770.0, 130.0 + i * 45, 850.0, 0.99)
+                }
+            }
+            JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject),
+                toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
+            assertEquals(listOf("出 3", "≈出 3"), flashes)
+        } finally { JjDdzHint.detect = oldDetect; JjDdzHint.advise = oldAdvise; JjDdzHint.clock = oldClock }
+    }
+
+    @Test fun callFlashesOnceForSameTurn() = runTest {
+        val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/call_beach.jpg")!!)
+        val frame = RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
+        var calls = 0
+        val main = object : MainScreenPort {
+            override suspend fun beginWatch() = true
+            override suspend fun endWatch() = Unit
+            override suspend fun beginVideo() = true
+            override suspend fun rawFrame(rows: List<Int>) = frame
+            override suspend fun quickShot() = byteArrayOf(1)
+            override suspend fun foreground() = if (calls < 3) "cn.jj" else "other"
+            override suspend fun capture(packageName: String): MainScreenPort.Capture = error("不应调用截图")
+        }
+        val flashes = mutableListOf<String>()
+        val hud = object : HintHud {
+            override val showing = true
+            override suspend fun flash(text: String, ms: Long): Boolean { flashes += text; return true }
+        }
+        val originalDetect = JjDdzHint.detect
+        val originalBid = JjDdzHint.bid
+        val originalClock = JjDdzHint.clock
+        try {
+            JjDdzHint.clock = { testScheduler.currentTime }
+            JjDdzHint.detect = { _, _ ->
+                calls++
+                (0 until 17).map { i -> JjCard(DdzCards.RANKS[i / 2], 100.0 + i * 45, 770.0, 130.0 + i * 45, 850.0, 0.99) }
+            }
+            JjDdzHint.bid = { _, _ -> PhoneDdzTurn.BidAdvice(2) }
+            JjDdzHint.execute(Args(JjDdzHint.def, Json.parseToJsonElement("""{"advisor":"http://mac"}""").jsonObject), toolDispatcher(FakeScreen(), mainScreen = main, hintHud = hud).ctx)
+            assertEquals(listOf("叫 2 分"), flashes)
+        } finally {
+            JjDdzHint.detect = originalDetect
+            JjDdzHint.bid = originalBid
+            JjDdzHint.clock = originalClock
+        }
+    }
+}
