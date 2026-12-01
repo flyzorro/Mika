@@ -34,6 +34,9 @@ internal object JjDdzHint : PhoneTool {
         try {
             var myTurnHand: List<String>? = null
             var myTurnPhase: DdzPhase? = null
+            var pendingAction: List<String>? = null
+            var pendingHand: List<String>? = null
+            var pendingHistory = 0
             var flashed = false
             var unreadableFlashed = false
             var bidFlashed = false
@@ -119,6 +122,10 @@ internal object JjDdzHint : PhoneTool {
                     continue
                 }
                 if (session.tracker == null) {
+                    // 见过上一局结束，随后完整发出不同的 17 张且桌上尚无出牌，即使本人没有叫分按钮也是新局。
+                    val observedDeal = session.closed != null && hand.size == 17 && !current.handUnsure &&
+                        session.closedHand?.sorted() != hand.sorted() &&
+                        DdzSide.entries.none { current.seen(it) is DdzSeen.Cards }
                     val back = session.closed?.takeIf { hand.size != 17 && !current.handUnsure && hand.sorted() == session.closedHand?.sorted() }
                     if (back != null) {
                         session.tracker = back
@@ -128,6 +135,11 @@ internal object JjDdzHint : PhoneTool {
                     else if (hand.size == 17 || view.phase == DdzPhase.Lead || view.phase == DdzPhase.Follow ||
                         DdzSide.entries.any { current.seen(it) is DdzSeen.Cards }) {
                         JjDdzTurn.newHand(session, current)
+                        myTurnHand = null
+                        myTurnPhase = null
+                        pendingAction = null
+                        pendingHand = null
+                        if (observedDeal) sawCall = true
                     }
                     else {
                         if (waitOrSteer { delay((300L - (clock() - now)).coerceAtLeast(0)) } == null) { reason = "new_message"; break }
@@ -145,6 +157,8 @@ internal object JjDdzHint : PhoneTool {
                     JjDdzTurn.newHand(session, current)
                     session.lastRanks = null
                     myTurnHand = null
+                    pendingAction = null
+                    pendingHand = null
                     bidFlashed = false
                     incompleteFlashed = false
                 }
@@ -154,6 +168,8 @@ internal object JjDdzHint : PhoneTool {
                     bidFlashed = false
                     incompleteFlashed = false
                     myTurnHand = null
+                    pendingAction = null
+                    pendingHand = null
                 }
                 val activeTracker = session.tracker!!
                 if (view.phase != DdzPhase.Call) {
@@ -166,17 +182,37 @@ internal object JjDdzHint : PhoneTool {
                         val played = previous.filter { if (it in remaining) { remaining.remove(it); false } else true }
                         val confirmedPass = view.turn != DdzSeat.Me && current.mine == DdzSeen.Pass && myTurnPhase == DdzPhase.Follow
                         if (played.isNotEmpty() || confirmedPass) {
-                            if (remaining.isNotEmpty() || !activeTracker.ready()) activeTracker.fail("hand_drift")
-                            else activeTracker.mine(played, hand)
-                            session.expectedHand = hand.toList()
-                            session.acted = true
+                            if (remaining.isNotEmpty()) activeTracker.fail("hand_drift")
+                            else {
+                                pendingAction = played
+                                pendingHand = hand.toList()
+                                pendingHistory = activeTracker.history.size
+                            }
                             myTurnHand = null
                             flashed = false
                         }
                     }
+                    // 人已经出牌，但前一家还在读稳：保留证据，等 tracker 轮到我再记，不能判手牌漂移。
+                    fun recordPending() {
+                        val action = pendingAction ?: return
+                        val recorded = (pendingHistory until activeTracker.history.size)
+                            .firstOrNull { activeTracker.confirmedSeats.getOrNull(it) == DdzSeat.Me }
+                        if (recorded != null) {
+                            if (activeTracker.history[recorded].sorted() != action.sorted()) activeTracker.fail("hand_drift")
+                        } else {
+                            if (!activeTracker.ready()) return
+                            activeTracker.mine(action, pendingHand)
+                        }
+                        session.expectedHand = pendingHand
+                        session.acted = true
+                        pendingAction = null
+                        pendingHand = null
+                    }
+                    recordPending()
                     if (!current.handUnsure) session.lastRanks = hand.toList()
                     if (view.phase != DdzPhase.Result) session.handLog?.tableShot = shot.jpeg
                     JjDdzTurn.observeFrame(session, current, view, clock(), JjDdzScreen.counts(frame, includeZero = false))
+                    recordPending()
                 }
                 if (activeTracker.broken != null && !incompleteFlashed) {
                     incompleteFlashed = hud.flash("下一局开始提示")
