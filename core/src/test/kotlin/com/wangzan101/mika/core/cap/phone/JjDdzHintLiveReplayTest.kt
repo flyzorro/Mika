@@ -98,6 +98,49 @@ class JjDdzHintLiveReplayTest {
         assertFalse("flashes=$flashes", "本局记牌出错，下局再提示" in flashes || "下一局开始提示" in flashes)
     }
 
+    @Test fun delayedPassBubbleDoesNotCountAgainAfterTheBomb() = runTest {
+        val frames = recorded("late-bomb-pass")
+        val (flashes, requests) = watch(listOf(call(frames.first().cards)) + frames)
+        // 炸弹前已经在正常给提示。随后实录保留我出 J、左家出大王和下一次过牌。
+        assertTrue("requests=$requests", requests.any { it.contains("""["5","5"],["6","6"]]""") })
+        assertTracked(flashes)
+    }
+
+    @Test fun settlementRevealDoesNotStartAHand() = runTest {
+        val frames = recorded("spring-settlement-reveal")
+        val nextCall = recorded("late-small-joker").first()
+        val (flashes, requests) = watch(listOf(call(frames.first().cards)) + frames + nextCall)
+        assertEquals(listOf("不叫", "不叫"), flashes)
+        assertTrue("requests=$requests", requests.isEmpty())
+    }
+
+    @Test fun incompleteOpeningReadsDoNotHideTheNextDeals() = runTest {
+        // 第 12、13 手开局先读到一张低分牌。随后读稳 17 张，底牌翻开时牌框短暂落在左家。
+        val (flashes, requests) = watch(recorded("uncertain-first-deal"))
+        assertTracked(flashes)
+        val histories = requests.map { Json.parseToJsonElement(it).jsonObject.getValue("history").toString() }
+        assertTrue("histories=$histories", """[["4"],["5"]]""" in histories)
+        assertTrue("histories=$histories", """[["8","8","8","3"],["10","10","10","4"]]""" in histories)
+    }
+
+    @Test fun clockReturnWaitsForOpponentPlayWhenTheirCountDropped() = runTest {
+        val (flashes, requests) = watch(recorded("late-small-joker"))
+        assertTracked(flashes)
+        assertTrue("requests=$requests", requests.any { request ->
+            Json.parseToJsonElement(request).jsonObject.getValue("history").toString()
+                .endsWith("""["A"],[],["SJ"],[],[],["9","9"],["K","K"]]""")
+        })
+    }
+
+    @Test fun visibleHintSurvivesAnEmptyHandRead() = runTest {
+        val frames = recorded("fast-bj-play")
+        val lead = frames.indexOfFirst { JjDdzScreen.read(it.frame).phase == DdzPhase.Lead }
+        val firstLead = frames[lead]
+        val empty = firstLead.copy(cards = emptyList(), at = firstLead.at!! + 300)
+        val (flashes, _) = watch(frames.take(lead + 1) + empty)
+        assertEquals(listOf("不叫", "出 6"), flashes)
+    }
+
     @Test fun bigJokerIsRecordedAfterSingleFrameOfMyButtons() = runTest {
         // 第 11 手：我出大王时左家的不出还在读稳，接着两家不出，我再领出。
         val (flashes, requests) = watch(recorded("fast-bj-play"))

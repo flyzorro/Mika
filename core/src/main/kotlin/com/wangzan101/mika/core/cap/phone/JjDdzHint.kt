@@ -35,8 +35,7 @@ internal object JjDdzHint : PhoneTool {
         val session = JjDdzTurn.Session(advisor, Int.MAX_VALUE, dumpDirectory = main::jjDumpDirectory)
         try {
             val replay = runCatching { main.jjReplayDirectory() }.getOrNull()?.let { directory -> JjHintReplay { directory } }
-            var myTurnHand: List<String>? = null
-            var myTurnPhase: DdzPhase? = null
+            var myTurn: OwnTurn? = null
             var lastTrackedHand: List<String>? = null
             var pendingMove: DdzTracker.ObservedMove? = null
             var flashed = false
@@ -117,7 +116,7 @@ internal object JjDdzHint : PhoneTool {
                 if (view.turn != DdzSeat.Me) { flashed = false; unreadableFlashed = false }
                 if (view.phase != DdzPhase.Call && view.phase != DdzPhase.Lead && view.phase != DdzPhase.Follow) session.acted = false
                 if (view.turn == DdzSeat.Left || view.turn == DdzSeat.Right) session.settleSince = 0
-                if (hand.isEmpty()) {
+                if (hand.isEmpty() || view.phase == DdzPhase.Result) {
                     if (view.turn == DdzSeat.Me && !hintVisible && !unreadableFlashed) unreadableFlashed = hud.flash("认不出")
                     JjDdzTurn.observeClearedTable(session, current, view, JjDdzScreen.counts(frame, includeZero = false), JjDdzScreen.explosion(frame))
                     if (++session.noHand == 6 && session.tracker != null) {
@@ -134,22 +133,26 @@ internal object JjDdzHint : PhoneTool {
                     if (waitOrSteer { delay((300L - (clock() - now)).coerceAtLeast(0)) } == null) { reason = "new_message"; break }
                     continue
                 }
+                // 结算摊牌也可能被认成牌框。没有操作按钮时，先看底部有没有可打的手牌。
+                val handVisible = view.phase != DdzPhase.Other || JjDdzScreen.handAtBottom(frame)
+                val opponentHasCards = DdzSide.entries.any { current.seen(it) is DdzSeen.Cards }
                 if (session.tracker == null) {
+                    val completeDeal = hand.size == 17 && !current.handUnsure && validHand(hand)
                     // 见过上一局结束，随后完整发出不同的 17 张且桌上尚无出牌，即使本人没有叫分按钮也是新局。
-                    val observedDeal = session.closed != null && hand.size == 17 && !current.handUnsure &&
+                    val observedDeal = session.closed != null && completeDeal &&
                         session.closedHand?.sorted() != hand.sorted() &&
-                        DdzSide.entries.none { current.seen(it) is DdzSeen.Cards }
-                    val back = session.closed?.takeIf { hand.size != 17 && !current.handUnsure && hand.sorted() == session.closedHand?.sorted() }
+                        !opponentHasCards
+                    val back = session.closed?.takeIf {
+                        handVisible && hand.size != 17 && !current.handUnsure && hand.sorted() == session.closedHand?.sorted()
+                    }
                     if (back != null) {
                         session.tracker = back
                         sawCall = closedSawCall
                         incompleteFlashed = closedIncompleteFlashed
                     }
-                    else if (hand.size == 17 || view.phase == DdzPhase.Lead || view.phase == DdzPhase.Follow ||
-                        DdzSide.entries.any { current.seen(it) is DdzSeen.Cards }) {
+                    else if (handVisible && (completeDeal || view.phase == DdzPhase.Lead || view.phase == DdzPhase.Follow || opponentHasCards)) {
                         JjDdzTurn.newHand(session, current)
-                        myTurnHand = null
-                        myTurnPhase = null
+                        myTurn = null
                         lastTrackedHand = null
                         pendingMove = null
                         if (observedDeal) sawCall = true
@@ -169,8 +172,7 @@ internal object JjDdzHint : PhoneTool {
                         (previousPhase != DdzPhase.Call && session.tracker?.broken != null))) {
                     JjDdzTurn.newHand(session, current)
                     session.lastRanks = null
-                    myTurnHand = null
-                    myTurnPhase = null
+                    myTurn = null
                     lastTrackedHand = null
                     pendingMove = null
                     bidFlashed = false
@@ -181,8 +183,7 @@ internal object JjDdzHint : PhoneTool {
                     JjDdzTurn.newHand(session, current)
                     bidFlashed = false
                     incompleteFlashed = false
-                    myTurnHand = null
-                    myTurnPhase = null
+                    myTurn = null
                     lastTrackedHand = null
                     pendingMove = null
                 }
@@ -190,25 +191,30 @@ internal object JjDdzHint : PhoneTool {
                     withContext(kotlinx.coroutines.Dispatchers.IO) { replay.record(session.handLog?.index, now, frame, cards, cardsJson) }
                 }
                 val activeTracker = session.tracker!!
+                val historyBeforeFrame = activeTracker.history.size
                 if (view.phase != DdzPhase.Call) {
                     val playing = view.phase == DdzPhase.Lead || view.phase == DdzPhase.Follow ||
-                        DdzSide.entries.any { current.seen(it) is DdzSeen.Cards }
+                        handVisible && opponentHasCards
                     if (!sawCall && playing) activeTracker.fail(DdzSessionReason.JOINED_MID_GAME)
                     val stableHand = !current.handUnsure && validHand(hand)
-                    val previous = myTurnHand ?: lastTrackedHand
+                    val turn = myTurn
+                    val previous = turn?.hand ?: lastTrackedHand
                     if (pendingMove == null && previous != null && stableHand) {
                         val remaining = hand.toMutableList()
                         val played = previous.filter { if (it in remaining) { remaining.remove(it); false } else true }
                         val shown = (current.mine as? DdzSeen.Cards)?.ranks
                         // 截图可能完全错过我的按钮。此时需要桌上的自出牌与手牌差额相符。
                         val confirmedPlay = played.isNotEmpty() &&
-                            (myTurnHand != null || remaining.isEmpty() && played.sorted() == shown?.sorted())
-                        val confirmedPass = view.turn != DdzSeat.Me && current.mine == DdzSeen.Pass && myTurnPhase == DdzPhase.Follow
+                            (turn != null || remaining.isEmpty() && played.sorted() == shown?.sorted())
+                        val confirmedPass = view.turn != DdzSeat.Me && current.mine == DdzSeen.Pass && turn?.phase == DdzPhase.Follow
                         if (confirmedPlay || confirmedPass) {
                             if (remaining.isNotEmpty()) activeTracker.fail(DdzSessionReason.HAND_DRIFT)
-                            else pendingMove = DdzTracker.ObservedMove(played, hand, activeTracker.history.size)
-                            myTurnHand = null
-                            myTurnPhase = null
+                            else {
+                                // tracker 可能先按牌规记下自动过牌，气泡晚到仍属于看到按钮时的回合。
+                                val passHistory = if (played.isEmpty()) turn?.historySize else null
+                                pendingMove = DdzTracker.ObservedMove(played, hand, passHistory ?: activeTracker.history.size)
+                            }
+                            myTurn = null
                             clearHint()
                             flashed = false
                         }
@@ -258,7 +264,7 @@ internal object JjDdzHint : PhoneTool {
                             }
                         }
                     } else if (view.phase in listOf(DdzPhase.Lead, DdzPhase.Follow) && !flashed && activeTracker.broken == null) {
-                        if (myTurnHand == null) { myTurnHand = hand.toList(); myTurnPhase = view.phase }
+                        if (myTurn == null) myTurn = OwnTurn(hand, view.phase, historyBeforeFrame)
                         val lord = JjDdzTurn.stableLord(session)
                         if (lord != null && activeTracker.landlord != null && lord != activeTracker.landlord) activeTracker.fail("landlord_mismatch")
                         if (activeTracker.ready()) activeTracker.checkJjDecision(hand, leading = view.phase == DdzPhase.Lead)
@@ -328,6 +334,8 @@ internal object JjDdzHint : PhoneTool {
             }
         }
     }
+
+    private data class OwnTurn(val hand: List<String>, val phase: DdzPhase, val historySize: Int)
 
     private fun validHand(hand: List<String>): Boolean = hand.isNotEmpty() && hand.size <= 20 &&
         hand.all { it in DdzCards.RANKS } && hand.groupingBy { it }.eachCount().all { (rank, count) -> count <= DdzCards.copies(rank) }

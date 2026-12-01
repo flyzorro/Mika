@@ -549,7 +549,7 @@ internal object JjDdzTurn {
         recoverHiddenRocket(s, tracker, table, view.phase, clockTurn, counts, ::repeated)
         recoverCountedTrick(s, tracker, table, view, clockTurn == previousTurn && clockTurn != null, counts, ::repeated)
         s.previousPlayBoxes = playBoxes
-        recoverOpponentTrick(s, tracker, table, clockTurn)
+        recoverOpponentTrick(s, tracker, table, clockTurn, counts)
         val bottom = votedBottom(s, tracker, table, view)
         val before = tracker.history.size
         tracker.observe(
@@ -702,7 +702,9 @@ internal object JjDdzTurn {
     }
 
     /** 快速清桌时保留已经连续读到的出牌，等新出现的两个「不出」或完整走过一圈的闹钟确认。 */
-    private fun recoverOpponentTrick(s: Session, tracker: DdzTracker, table: JjTable, turn: DdzSeat?) {
+    private fun recoverOpponentTrick(
+        s: Session, tracker: DdzTracker, table: JjTable, turn: DdzSeat?, counts: Map<DdzSide, Int>?,
+    ) {
         val previous = s.opponentTrick
         s.opponentTrick = null
         if (table.handUnsure || tracker.broken != null) return
@@ -754,7 +756,10 @@ internal object JjDdzTurn {
         }
         // 缺闹钟时只认确定要不起的自动过牌，避免把能压牌的回合当成已经跳过。
         val bothPassed = trick.otherPassed && trick.mePassed && s.mustPass(table, trick.cards)
-        if (trick.cardFrames >= TRICK_PLAY_FRAMES && (clockReturned || bothPassed) &&
+        // 下一家的牌可能还在飞，但立牌已少，闹钟回到原出牌者时不能补成过牌。
+        val otherCount = counts?.get(sideOf(other))
+        val otherPlayed = otherCount != null && otherCount < tracker.remainingBeforePlay(other)
+        if (trick.cardFrames >= TRICK_PLAY_FRAMES && (clockReturned || bothPassed) && !otherPlayed &&
             tracker.recordOpponentPlayAndPasses(seat, trick.cards, table.handRanks, trick.historySize)
         ) {
             if (turn != seat) s.recoveredLeader = seat
