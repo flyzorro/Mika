@@ -199,7 +199,7 @@ internal object JjDdzTurn {
                 runCatching {
                     val dir = checkNotNull(dumpDirectory()) { "external files unavailable" }
                     check(dir.isDirectory || dir.mkdirs()) { "mkdir $dir" }
-                    val files = checkNotNull(dir.listFiles()) { "list $dir" }.filter { it.isFile }
+                    val files = checkNotNull(dir.listFiles()) { "list $dir" }.filter { it.isFile && it.extension == "jpg" }
                     files.sortedWith(compareBy({ it.lastModified() }, { it.name }))
                         .take((files.size + frames.size - DUMP_FILES).coerceAtLeast(0))
                         .forEach { check(it.delete()) { "delete $it" } }

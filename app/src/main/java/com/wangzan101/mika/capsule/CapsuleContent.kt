@@ -233,7 +233,7 @@ private fun PillRow(view: CapsuleView.Shown, end: Boolean, need: Boolean) {
         if (!end) CapsuleLogo()
         Leading(view.kind)
         Text(
-            view.text, Modifier.weight(1f, fill = false), style = CapsuleText,
+            view.text, Modifier.weight(1f, fill = false), style = if (view.largeHint) CapsuleText.copy(fontSize = 22.sp, lineHeight = 27.sp) else CapsuleText,
             color = if (need) c.warn else c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         if (end) CapsuleLogo()

@@ -12,6 +12,13 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URI
 import kotlin.math.abs
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/** 按调用隔离的原始响应，仅提示回放使用。 */
+internal class JjCardsResponse(val capture: (String) -> Unit) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<JjCardsResponse>
+}
 
 /** 电脑 /cards 认出的一样东西:一张牌的点数,或 PASS(「不出」的气泡)。坐标是截图像素。 */
 internal data class JjCard(
@@ -161,7 +168,9 @@ internal object JjCards {
                     println("JJTRACE cards_http ${conn.responseCode}")
                     return@runCatching null
                 }
-                parse(conn.inputStream.bufferedReader().use { it.readText() })
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                coroutineContext[JjCardsResponse]?.capture?.invoke(body)
+                parse(body)
             } finally {
                 conn.disconnect()
             }

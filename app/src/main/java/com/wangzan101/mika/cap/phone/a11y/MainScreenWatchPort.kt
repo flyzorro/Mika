@@ -76,6 +76,13 @@ class MainScreenWatchPort(
     override suspend fun flash(text: String, ms: Long): Boolean =
         withContext(Dispatchers.Main.immediate) { capsule()?.flashHint(text, ms) ?: false }
 
+    override suspend fun show(text: String): Boolean =
+        withContext(Dispatchers.Main.immediate) { capsule()?.showHint(text) ?: false }
+
+    override suspend fun clear() {
+        withContext(Dispatchers.Main.immediate) { capsule()?.clearHint() }
+    }
+
     /** 用户主屏最上面那个 App;锁屏、有系统窗口盖着、读不出、或不止一个 App 窗口时为 null。 */
     override suspend fun foreground(): String? = withContext(Dispatchers.IO) {
         runCatching {

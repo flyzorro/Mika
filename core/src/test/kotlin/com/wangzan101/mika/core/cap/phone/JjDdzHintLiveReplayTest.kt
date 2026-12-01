@@ -18,7 +18,7 @@ import javax.imageio.ImageIO
 
 /** 现场帧仅保留按钮、闹钟、地主和立牌识别用的像素行；牌框取同帧 /cards 响应。 */
 class JjDdzHintLiveReplayTest {
-    private data class Sample(val frame: RawFrame, val cards: List<JjCard>, val number: Int = -1)
+    private data class Sample(val frame: RawFrame, val cards: List<JjCard>, val number: Int = -1, val at: Long? = null, val failed: Boolean = false)
 
     private fun replay(name: String): List<Sample> {
         val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/$name-rows.png")!!)
@@ -37,7 +37,7 @@ class JjDdzHintLiveReplayTest {
         return Sample(RawFrame(image.width, image.height, rows), cards.filter { it.cy >= 700 })
     }
 
-    private suspend fun TestScope.watch(samples: List<Sample>): Pair<List<String>, List<String>> {
+    private suspend fun TestScope.watch(samples: List<Sample>, events: MutableList<String> = mutableListOf()): Pair<List<String>, List<String>> {
         var index = 0
         var front = true
         val main = object : MainScreenPort {
@@ -47,8 +47,10 @@ class JjDdzHintLiveReplayTest {
             override suspend fun capture(packageName: String): MainScreenPort.Capture = MainScreenPort.Capture.Skip
             override suspend fun capture(packageName: String, rows: List<Int>): MainScreenPort.Capture {
                 if (index == samples.size) { front = false; return MainScreenPort.Capture.Skip }
-                delay(600)
-                return MainScreenPort.Capture.Ok(byteArrayOf(index.toByte()), samples[index++].frame)
+                val current = samples[index].at
+                val previous = samples.getOrNull(index - 1)?.at
+                delay(if (current != null && previous != null) (current - previous - 300).coerceAtLeast(0) else 600)
+                return MainScreenPort.Capture.Ok(byteArrayOf((index shr 24).toByte(), (index shr 16).toByte(), (index shr 8).toByte(), index.toByte()), samples[index++].frame)
             }
         }
         val flashes = mutableListOf<String>()
@@ -56,6 +58,8 @@ class JjDdzHintLiveReplayTest {
         val hud = object : HintHud {
             override val showing = true
             override suspend fun flash(text: String, ms: Long): Boolean { flashes += text; return true }
+            override suspend fun show(text: String): Boolean { events += "show:$text"; flashes += text; return true }
+            override suspend fun clear() { events += "clear" }
         }
         val oldDetect = JjDdzHint.detect
         val oldBid = JjDdzHint.bid
@@ -65,7 +69,7 @@ class JjDdzHintLiveReplayTest {
         try {
             JjDdzHint.clock = { testScheduler.currentTime + 1 }
             PhoneDdzTurn.clock = { testScheduler.currentTime + 1 }
-            JjDdzHint.detect = { _, jpeg -> samples[jpeg.single().toInt() and 255].cards }
+            JjDdzHint.detect = { _, jpeg -> samples[java.nio.ByteBuffer.wrap(jpeg).int].let { if (it.failed) null else it.cards } }
             JjDdzHint.bid = { _, _ -> PhoneDdzTurn.BidAdvice(0) }
             JjDdzHint.advise = { _, body ->
                 requests += body
@@ -80,6 +84,20 @@ class JjDdzHintLiveReplayTest {
         }
     }
 
+    /** 指向设备拉回的 hint-replay-*.gz，即可在测试中回放整手。 */
+    internal suspend fun TestScope.watchReplayFile(file: java.io.File): Pair<List<String>, List<String>> =
+        watch(JjHintReplay.read(file).map { Sample(it.frame, it.cards.orEmpty(), at = it.at, failed = it.cards == null) })
+
+    @Test fun recordedFileCanDriveHintWatch() = runTest {
+        val dir = java.nio.file.Files.createTempDirectory("jj-watch-replay").toFile()
+        try {
+            val sample = call(replay("live-hand-drift")[0].cards)
+            JjHintReplay { dir }.record(1, 1_000, sample.frame, sample.cards)
+            val (flashes, _) = watchReplayFile(dir.listFiles()!!.single())
+            assertTrue("flashes=$flashes", "不叫" in flashes)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun myPassWhileOpponentPassSettlesDoesNotBreakHistory() = runTest {
         val frames = replay("live-hand-drift")
         // 现场录制止于过牌：再用同一组像素行模拟右家领 7、左家过，检验下一次请求的完整历史。
@@ -89,7 +107,11 @@ class JjDdzHintLiveReplayTest {
         fun frame(number: Int) = frames.single { it.number == number }
         val samples = listOf(call(frames[0].cards)) + frames.filter { it.number < 20 }.flatMap { listOf(it, it) } +
             frames.filter { it.number >= 20 } + List(4) { frame(24) } + List(4) { rightSeven(frame(20)) } + List(12) { rightSeven(frame(22)) }
-        val (flashes, requests) = watch(samples)
+        val events = mutableListOf<String>()
+        val (flashes, requests) = watch(samples, events)
+        assertTrue("events=$events", events.zipWithNext().any { (a, b) -> a.startsWith("show:") && b == "clear" })
+        assertTrue("events=$events", events.count { it.startsWith("show:") } >= 3)
+        assertTrue("events=$events", events.last() == "clear")
         assertTrue("requests=$requests flashes=$flashes", requests.size >= 3)
         assertTrue("last=${requests.last()}", requests.last().contains("\"history\":[[\"4\"],[\"6\"],[\"K\"],[\"A\"],[],[\"2\"],[],[],[\"7\"],[]]"))
         assertFalse("flashes=$flashes", "下一局开始提示" in flashes)
