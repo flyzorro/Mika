@@ -3169,7 +3169,7 @@ class PhoneDdzTurnTest {
             val dispatcher = toolDispatcher(game)
             PhoneDdzTurn.execute(Args(PhoneDdzTurn.def, Json.parseToJsonElement("""{"action":"start","mode":"human","advisor":"http://mac:3426"}""").jsonObject), dispatcher.ctx)
             PhoneDdzTurn.useTracker(dispatcher.ctx, DdzTracker(DdzSettlingPolicy.HUMAN).apply {
-                restore(DdzSeat.Left, listOf("J", "7", "4"), listOf(listOf("5", "5"), emptyList()), current = DdzSeat.Me)
+                restore(DdzSeat.Left, listOf("J", "7", "4"), listOf(listOf("5", "5")), current = DdzSeat.Me)
             })
             val waited = PhoneDdzTurn.execute(Args(PhoneDdzTurn.def, Json.parseToJsonElement("""{"action":"wait"}""").jsonObject), dispatcher.ctx)
             assertEquals("my play is the only DouZero call: ${waited.content}", 1, asked.size)
