@@ -550,7 +550,7 @@ REST 和长连接都经 `NetProxy`。
   「看图定位已验证」(`Capabilities.groundingVerified`)在设置 › 开发者选项里改,作用在当前看图模型那条配置上(`ProviderStore.setVisionGroundingVerified`),没有看图模型时不显示。
   API Key 用密钥库加密保存(`app/settings/KeyCipher.kt`)。
 - **服务商预设**(`app/settings/ProviderPresets.kt`):预填接口类型、地址和能力初值,模型名和 Key 用户填。
-  国内:DeepSeek、通义千问、Kimi、智谱、智谱 Coding Plan、硅基流动、火山方舟(豆包,模型名可填模型 ID 或接入点 `ep-…`)、MiniMax(国内站 `api.minimax.cn`)、阶跃星辰、腾讯混元(TokenHub `tokenhub.tencentmaas.com`)、百度千帆(`qianfan.baidubce.com/v2`);国外:OpenRouter、OpenDesign Go、OpenCode Go、Anthropic、Gemini、OpenAI、xAI、Mistral、Groq、Cloudflare Workers AI;自己机器上跑的:Ollama、LM Studio、Magpie;最后是「自定义」。
+  国内:DeepSeek、通义千问、Kimi、智谱、智谱 Coding Plan、硅基流动、火山方舟(豆包,模型名可填模型 ID 或接入点 `ep-…`)、MiniMax(国内站 `api.minimax.cn`)、阶跃星辰、腾讯混元(TokenHub `tokenhub.tencentmaas.com`)、百度千帆(`qianfan.baidubce.com/v2`);国外:OpenRouter、OpenCode Go、Anthropic、Gemini、OpenAI、xAI、Mistral、Groq、Cloudflare Workers AI;自己机器上跑的:Ollama、LM Studio、Magpie;最后是「自定义」。
   「OpenAI」的接口类型是 Responses(`ProviderConfig.Kind.OpenAiResponses`):官方文档写明新的主力模型调用工具必须走 Responses,Chat Completions 带工具会被拒;列模型同样是 `GET /models`。
   其余都是 OpenAI 兼容。
   Cloudflare Workers AI 的地址中带 `{account_id}` 占位符(`https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1`),表单对它不让改地址,单独给一个 Account ID 输入项(也收 dash.cloudflare.com 的账号页链接),由代码拼进地址。
