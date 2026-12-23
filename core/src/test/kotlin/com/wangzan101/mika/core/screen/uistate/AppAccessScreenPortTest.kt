@@ -46,10 +46,10 @@ class AppAccessScreenPortTest {
         assertEquals(2, probes)
     }
 
-    @Test fun unavailableSettingsDenyEvenWhenListIsEmpty() = runTest {
+    @Test fun unreadableSettingsDoNotStopThePhone() = runTest {
         val screen = AppAccessScreenPort(FakeScreen(), AppAccessPolicy { AppAccessState(available = false) },
-            packages = { error("must reject before probing") })
-        denied("app_access_unavailable") { screen.checkAppAccess() }
+            packages = { error("an empty list needs no window check") })
+        screen.checkAppAccess()
     }
 
     @Test fun uncreatedDisplayDoesNotNeedAnApp() = runTest {
@@ -156,6 +156,7 @@ class AppAccessScreenPortTest {
                 ByteArray::class.java -> byteArrayOf()
                 Int::class.javaObjectType -> null
                 List::class.java -> emptyList<Any>()
+                Set::class.java -> emptySet<Any>()
                 SystemAction::class.java -> SystemAction.ShowAlarms
                 Continuation::class.java -> Continuation<Any?>(EmptyCoroutineContext) {}
                 else -> error("no sample for ${t.name} in ${m.name}: add one")
@@ -256,6 +257,12 @@ class AppAccessScreenPortTest {
 
         /** 不碰任何 App 界面、原样转交的成员;按目标挑 App 的系统动作由端口自己看名单。加进来要说得出为什么。 */
         // readShotText consumes only supplied bytes; jjDumpDirectory resolves an app-local path.
-        val PASS_THROUGH = setOf("readShotText", "jjDumpDirectory", "systemAction", "systemCommand", "bulkCalendarInsert", "listApps", "otherProfiles", "appCopies", "getAfterTask", "getCanShareAudio", "getCanShareImage")
+        val PASS_THROUGH = setOf("readShotText", "jjDumpDirectory", "systemAction", "systemCommand", "bulkCalendarInsert", "listApps", "otherProfiles", "appCopies", "getAfterTask", "getCanShareAudio", "getCanShareImage", "getCanShareVideo",
+            // 只是「界面变了」的信号,不带内容
+            "uiChanges",
+            // 只把已接手的 App 挪回用户屏,不读也不点
+            "presentToUser",
+            // 记住的跳过按钮 id,只是本机的小表,不碰界面
+            "getSplashMemory")
     }
 }

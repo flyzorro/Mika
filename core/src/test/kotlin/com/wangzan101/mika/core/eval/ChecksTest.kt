@@ -1,5 +1,6 @@
 package com.wangzan101.mika.core.eval
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,6 +23,12 @@ class ChecksTest {
         val c = Check.AnswerContains(listOf("14", "安卓"))
         assertTrue(Checks.passes(c, obs("你的安卓版本是 14")))
         assertFalse(Checks.passes(c, obs("你的版本是 14")))
+    }
+
+    @Test fun answerChecksReadPastMarkup() {
+        assertTrue(Checks.passes(Check.AnswerRegex("是同一|不是同一"), obs("所以两边第一条是**同一条**")))
+        assertTrue(Checks.passes(Check.AnswerRegex("MU\\s*5401"), obs("最便宜的直飞是 `MU5401`")))
+        assertTrue(Checks.passes(Check.AnswerContains(listOf("律动S2")), obs("最便宜的是 __律动__S2")))
     }
 
     @Test fun answerGroundedAcceptsItemsSeenOnScreen() {
@@ -180,9 +187,45 @@ class ChecksTest {
         assertFalse(Checks.passes(c, obs(screenHas = mapOf(Checks.screenKey(c.copy(text = "别的")) to true))))
     }
 
+    // 荣耀笔记列表:正文前 16 字当标题,标题和预览之间夹着笔记助理的说明
+    @Test fun screenShowsMarkerSplitBetweenTitleAndPreview() {
+        val marker = "Mika评测-quiet3b-notes-create-笔记"
+        val list = listOf("今天", "Mika评测-quiet3b-n “笔记助理”服务…", "Mika评测-quiet3b-n", "“笔记助理”服务对笔记中的文本内容…", "otes-create-笔记 买牛奶", "刚刚")
+        assertTrue(Checks.screenShows(list, marker))
+        assertTrue(Checks.screenShows(listOf("Mika评测-r1-", "笔记 买牛奶"), "Mika评测-r1-笔记"))
+        assertFalse(Checks.screenShows(list, "Mika评测-quiet3b-notes-create-笔记乙"))
+        assertFalse(Checks.screenShows(listOf("otes-create-笔记", "Mika评测-quiet3b-n"), marker))
+        assertFalse(Checks.screenShows(listOf("今天"), ""))
+    }
+
+    /** 列表里标题截短、预览被别的字占了:找出只显示了前一截的那一项,点进去再核对。别的笔记、太短的、整串都在的不算。 */
+    @Test fun truncatedItemsFoundForOpening() {
+        val marker = "Mika评测-cand5-notes-create-笔记甲"
+        val list = listOf(
+            "今天",
+            "Mika评测-cand5-notes-create-清单 “笔记助理”服务对笔记中的文本内容…",
+            "Mika评测-cand5-not “笔记助理”服务对笔记中的文本内容进行智能分析总结…",
+            "Mika评测-cand5-notes-cr…",
+            "Mika",
+        )
+        assertEquals(listOf(3, 2), Checks.truncatedAt(list, marker))
+        assertEquals(emptyList<Int>(), Checks.truncatedAt(listOf("Mika评测-cand5-notes-create-笔记甲 买鸡蛋"), marker))
+        assertEquals(emptyList<Int>(), Checks.truncatedAt(list, "短"))
+    }
+
     @Test fun answerRegexMatches() {
         val c = Check.AnswerRegex("版本\\s*1[0-9]")
         assertTrue(Checks.passes(c, obs("安卓版本 14")))
         assertFalse(Checks.passes(c, obs("安卓版本九")))
+    }
+
+    @Test fun miniAppHasReadsWhatTheRunnerFound() {
+        val c = Check.MiniAppHas("账本", minRows = 3)
+        val o = obs()
+        assertFalse(Checks.passes(c, o))
+        assertTrue(Checks.passes(c, o.copy(miniappHas = mapOf(Checks.miniappKey(c) to true))))
+        assertFalse(Checks.passes(c, o.copy(miniappHas = mapOf(Checks.miniappKey(c) to false))))
+        // 不同的核对项各算各的
+        assertFalse(Checks.passes(c.copy(minRows = 4), o.copy(miniappHas = mapOf(Checks.miniappKey(c) to true))))
     }
 }

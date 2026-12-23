@@ -8,11 +8,13 @@ import com.wangzan101.mika.task.ConfirmationNotifier
 import com.wangzan101.mika.core.agent.AttachmentLines
 import com.wangzan101.mika.core.agent.Conversation
 import com.wangzan101.mika.core.agent.RunProgress
+import com.wangzan101.mika.core.agent.StopSummary
 import com.wangzan101.mika.core.agent.TaskState
 import com.wangzan101.mika.task.TaskGate
 import com.wangzan101.mika.core.agent.Turn
 import com.wangzan101.mika.core.run.record.RunEvent
 import com.wangzan101.mika.core.agent.DeskTurn
+import com.wangzan101.mika.task.REMINDER_RUN_PREFIX
 import com.wangzan101.mika.task.SteerNote
 import com.wangzan101.mika.task.SteerState
 import kotlinx.coroutines.flow.map
@@ -36,20 +38,27 @@ internal object ChatReduce {
 
     internal fun reduce(ex: Exchange, s: TaskState, appLabel: (String) -> String = { it }, toolLabel: (String) -> String = { it }): Exchange =
         state(ex, s, appLabel).let {
-            it.copy(steps = rows(it, toolLabel, appLabel), stepActions = actionsOf(it.activities, appLabel, toolLabel))
+            it.copy(steps = rows(it, toolLabel, appLabel))
         }
 
-    /** 按步号归好的动作明细:点开一步时列出来。 */
-    internal fun actionsOf(activities: List<RunEvent.Activity>, appLabel: (String) -> String, toolLabel: (String) -> String) =
-        activities.groupBy { it.step }.mapValues { (_, list) ->
-            // 用工具的界面说法(和运行过程页同一份),不把工具名露给用户;经 MCP 的调用说连接器名
-            list.map { a ->
-                val label = a.mcpConnector?.let(StatusCopy::calledMcp) ?: toolLabel(a.label)
-                StepAction(label, a.target?.let { where(it, appLabel) }, a.effect, a.failed)
-            }
-        }
+    /**
+     * 正在办的一件事此刻要你动手的那张卡片(接管、同意一次、要你先办好一件事),和聊天页一问一答里的同一种;
+     * 不是这几种(包括排队、锁屏自动继续)为 null。主聊天的问题卡用它,按钮直接作用于那一件。
+     */
+    internal fun needStatus(s: TaskState, appLabel: (String) -> String): ExchangeStatus? = when (s) {
+        is TaskState.WaitingTakeover -> ExchangeStatus.NeedsTakeover(s.reason, s.message, s.item, s.amount, s.address)
+        is TaskState.WaitingConfirmation -> ExchangeStatus.NeedsConfirmation(
+            ConfirmationCopy.title(s.request), ConfirmationCopy.detail(s.request, appLabel(s.request.app)),
+            ConfirmationNotifier.requestKey(s), s.taskWide,
+        )
+        is TaskState.Held -> if (s.reason == TaskGate.LOCKED || s.reason.queued || s.reason.waitingSeat) null else ExchangeStatus.Paused(s.reason.why, s.reason.resumable)
+        else -> null
+    }
 
-    internal fun state(ex: Exchange, s: TaskState, appLabel: (String) -> String): Exchange = when (s) {
+    internal fun state(ex: Exchange, s: TaskState, appLabel: (String) -> String): Exchange =
+        stateOf(ex, s, appLabel).let { if (s is TaskState.Held && s.reason.waitingSeat) it else it.copy(seatHolder = null) }
+
+    private fun stateOf(ex: Exchange, s: TaskState, appLabel: (String) -> String): Exchange = when (s) {
         TaskState.Idle -> ex
         is TaskState.Running -> {
             val goals = (s.progress as? RunProgress.Task)?.goals
@@ -59,13 +68,16 @@ internal object ChatReduce {
             val said = (s.narration ?: s.reason)?.takeIf(String::isNotBlank)
             val waiting = progress == null && s.tool == null && said == null
             ex.copy(
-                status = ExchangeStatus.Working, waitingForModel = waiting, draft = s.preview, goals = goals ?: ex.goals,
+                status = ExchangeStatus.Working, waitingForModel = waiting, draft = s.preview,
                 line = if (waiting) "" else progress ?: said.orEmpty(),
                 notes = if (s.step > 0 && said != null) ex.notes + (s.step to said) else ex.notes,
             )
         }
-        // 等能力的前置条件:锁屏时自动继续;排队等开始;其余能点继续的才给继续
-        is TaskState.Held -> ex.copy(
+        // 等手机座位:仍在干活,那一行写在等谁
+        is TaskState.Held -> if (s.reason.waitingSeat) {
+            ex.copy(status = ExchangeStatus.Working, waitingForModel = false, draft = null, line = s.reason.why, seatHolder = s.reason.ref)
+        } else ex.copy(
+            // 等能力的前置条件:锁屏时自动继续;排队等开始;其余能点继续的才给继续
             status = when {
                 s.reason == TaskGate.LOCKED -> ExchangeStatus.WaitingUnlock
                 s.reason.queued -> ExchangeStatus.Queued(s.reason.why)
@@ -81,7 +93,7 @@ internal object ChatReduce {
             draft = null,
             status = ExchangeStatus.NeedsConfirmation(
                 ConfirmationCopy.title(s.request), ConfirmationCopy.detail(s.request, appLabel(s.request.app)),
-                ConfirmationNotifier.requestKey(s),
+                ConfirmationNotifier.requestKey(s), s.taskWide,
             ),
         )
         // 回答原样显示(不再有模型写的依据段);来源由运行记录里代码记下的那份给出
@@ -133,10 +145,11 @@ internal object ChatReduce {
         return out
     }
 
-    /** 活动对象给人看的说法:包名换成 App 名,「网站 域名」只留域名。 */
+    /** 活动对象给人看的说法:包名换成 App 名,网页只留域名(打开网页失败时对象可能是带查询参数的整条网址)。 */
     internal fun where(target: String, appLabel: (String) -> String): String? = when {
         target.isBlank() -> null
         target.startsWith(SITE_PREFIX) -> target.removePrefix(SITE_PREFIX)
+        target.startsWith("https://") || target.startsWith("http://") -> runCatching { java.net.URI(target).host }.getOrNull()
         com.wangzan101.mika.core.tool.PACKAGE_NAME_RE.matches(target) -> appLabel(target)
         else -> target
     }
@@ -146,19 +159,22 @@ internal object ChatReduce {
         if (DeskTurn.isDesk(t)) {
             val status = DeskTurn.failure(t)?.let { ExchangeStatus.Failed(it) } ?: ExchangeStatus.Done(t.outcome, null)
             return Exchange(t.userText, emptyList(), status, live = false, runId = t.runId, deskReply = t.outcome, deskTasks = t.deskTasks,
-                callId = t.callId, atMs = t.atMs)
+                callId = t.callId, atMs = t.atMs, miniapps = t.miniapps, photos = t.photos, videos = t.videos, audios = t.audios,
+                edited = t.edited, editHistory = t.editHistory, via = t.via)
         }
         val status = when (t.status) {
             "succeeded" -> answerParts(t.outcome).let { (a, e) -> ExchangeStatus.Done(a, e) }
-            "unverified" -> answerParts(t.outcome).let { (a, e) -> ExchangeStatus.Done(a, e, verified = false, note = t.note, unconfirmed = t.unconfirmed) }
+            // 固定提醒的回执还未确认,正文已有待确认提示。它没有经过回答核查,不加「办完了」。
+            "unverified" -> if (t.runId?.startsWith(REMINDER_RUN_PREFIX) == true) {
+                ExchangeStatus.Done(t.outcome, null, verified = false, reviewed = false)
+            } else answerParts(t.outcome).let { (a, e) ->
+                ExchangeStatus.Done(a, e, verified = false, note = t.note, unconfirmed = t.unconfirmed)
+            }
             "cancelled" -> {
                 val rawSummary = Conversation.stopSummary(t)
-                val summary = if (rawSummary != null && uiLocale().language != "zh") {
-                    rawSummary
-                        .replace("已经停下。停止前:", "Stopped. Before stopping:")
-                        .replace("已经停下,停止前做了这些:", "Stopped. Actions before stop:")
-                        .replace("已经停下,还没开始操作。", "Stopped before starting any actions.")
-                } else rawSummary
+                val summary = rawSummary?.let {
+                    StopSummary.localizeCancelledHeader(it, uiLocale().toLanguageTag())
+                }
                 ExchangeStatus.Cancelled(summary)
             }
             else -> ExchangeStatus.Failed(t.outcome)
@@ -167,7 +183,9 @@ internal object ChatReduce {
             memoryNotes = t.memoryNotes, usedMemory = t.usedMemory, skillNotes = t.skillNotes,
             audios = t.audios,
             photos = t.photos,
-            keptPage = t.keptPage, keptPageClosed = t.keptPageClosed, atMs = t.atMs,
+            videos = t.videos,
+            miniapps = t.miniapps,
+            keptPage = t.keptPage, keptPageClosed = t.keptPageClosed, atMs = t.atMs, edited = t.edited, editHistory = t.editHistory,
             steers = t.steers.mapIndexed { i, text ->
                 SteerNote("turn-$i", text, SteerState.Joined, t.interruptedReplies.getOrNull(i)?.takeIf(String::isNotEmpty),
                     t.finishedReplies.getOrNull(i)?.takeIf(String::isNotEmpty))

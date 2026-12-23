@@ -1,5 +1,7 @@
 package com.wangzan101.mika.cap.phone.a11y
 
+import com.wangzan101.mika.device.SystemPackages
+import com.wangzan101.mika.diag.MikaLog
 import android.accounts.AccountManager
 import android.content.ComponentName
 import android.content.Intent
@@ -74,11 +76,20 @@ internal class ScreenSpill(private val screen: AndroidScreen) {
     /** 不算开到主屏上的:Mika 自己、桌面 App。 */
     internal val notSpills: Set<String> by lazy { homeApps + screen.a11y.packageName }
 
+    /** 用户自己打开 App 的系统入口:桌面、系统界面(通知栏、最近任务)。 */
+    internal val launchSurfaces: Set<String> by lazy { homeApps + SystemPackages.SYSTEM_UI }
+
+    /** 系统记的最后一次启动是不是用户从系统入口打开 [pkg]([MainScreenSpill.userLaunched]);读不到算不是。 */
+    internal fun userLaunched(pkg: String): Boolean {
+        val dump = runCatching { screen.shell.runCommand("dumpsys activity starter").getString("output") }.getOrNull() ?: return false
+        return MainScreenSpill.userLaunched(pkg, MainScreenSpill.lastStart(dump), launchSurfaces)
+    }
+
     /** 动作之前:请内置助手盯着主屏,记下此刻两块屏最上面的任务;没有屏、接管中或助手不支持时为 null(不盯)。 */
     internal fun armSpillWatch(): Watch? {
         if (!screen.hasDisplay || screen.handedOver()) return null
         val count = ScreenAccessibility.mainInteractionCount()
-        val userActiveBefore = lastInteractions >= 0 && count != lastInteractions
+        val userActiveBefore = MainScreenSpill.userActive(false, lastInteractions, count)
         lastInteractions = count
         val since = SystemClock.uptimeMillis()
         watchUserTaps(since + AndroidScreen.SPILL_WINDOW_MS)
@@ -119,15 +130,20 @@ internal class ScreenSpill(private val screen: AndroidScreen) {
      * 动作之后:问内置助手这次动作开始后主屏冒出来的任务,按 [MainScreenSpill] 判;开到主屏上的挪回 Mika 的屏,
      * 开在用户正用着的 App 里的只报不动。没有为 null。
      */
-    internal suspend fun takeSpill(w: Watch?): Spill? {
+    internal suspend fun takeSpill(w: Watch?, userActiveBefore: Boolean = w?.userActiveBefore == true): Spill? {
         if (w == null || screen.handedOver()) return null
         val b = runCatching { screen.shell.mainArrivals(maxOf(w.since, consumed + 1)) }.getOrNull() ?: return null
         val arrivals = parseArrivals(b)
         arrivals.maxOfOrNull { it.at }?.let { consumed = maxOf(consumed, it) }
         var last: Spill? = null
-        for (v in MainScreenSpill.decide(arrivals, w.since, AndroidScreen.SPILL_WINDOW_MS, w.topBefore, notSpills, userTaps.toList(), homeApps, w.userActiveBefore)) {
+        for (v in MainScreenSpill.decide(arrivals, w.since, AndroidScreen.SPILL_WINDOW_MS, w.topBefore, notSpills, userTaps.toList(), homeApps, userActiveBefore)) {
             val a = v.arrival
             val pkg = a.packageName ?: continue
+            // 用户自己从桌面、通知栏打开的不是这次动作开的,不挪也不报
+            if (v is MainScreenSpill.PullBack && userLaunched(pkg)) {
+                Log.i(AndroidScreen.TAG, "task ${a.taskId} ($pkg) was opened by the user from a launch surface; leaving it on the main screen")
+                continue
+            }
             // 开到用户主屏上的不在应用访问边界看的那块屏上:被禁用的不挪、不读
             screen.appAccess.current().denial(pkg)?.let { throw it }
             last = when (v) {
@@ -147,7 +163,10 @@ internal class ScreenSpill(private val screen: AndroidScreen) {
     internal suspend fun lateSpill(): Spill? {
         pendingReport?.let { pendingReport = null; return it }
         val w = watch ?: return null
-        val spill = takeSpill(w)
+        // 动作结束到下一次读屏/动作之间用户又动了主屏时,不能沿用动作前冻结的 userActiveBefore=false 把用户刚开的 App 拉走;
+        // 这里不推进 lastInteractions,免得吃掉紧接着 armSpillWatch 对下一次动作的判断。
+        val userActive = MainScreenSpill.userActive(w.userActiveBefore, lastInteractions, ScreenAccessibility.mainInteractionCount())
+        val spill = takeSpill(w, userActive)
         if (SystemClock.uptimeMillis() > w.since + AndroidScreen.SPILL_WINDOW_MS) watch = null
         return spill
     }
@@ -228,8 +247,9 @@ internal class ScreenSpill(private val screen: AndroidScreen) {
 
     /** 把开到主屏上的任务挪到 Mika 的屏(只挪,不替它重新打开),等它到最上面;挪不动为 null。 */
     internal suspend fun pullBack(a: MainScreenSpill.Arrival, pkg: String, byUser: Boolean = false): Spill? {
+        screen.markEventClock()
         if (!runCatching { screen.shell.moveTask(a.taskId, screen.displayId) }.getOrDefault(false)) {
-            Log.w(AndroidScreen.TAG, "could not move task ${a.taskId} ($pkg) from the main screen")
+            MikaLog.w(AndroidScreen.TAG, "could not move task ${a.taskId} ($pkg) from the main screen")
             return null
         }
         adopted += a.taskId
@@ -237,7 +257,7 @@ internal class ScreenSpill(private val screen: AndroidScreen) {
         if (screen.checkOtherTasks) screen.reserve(pkg)
         val deadline = SystemClock.uptimeMillis() + AndroidScreen.LAUNCH_WAIT_MS
         while (runCatching { screen.shell.topTaskId(screen.displayId) }.getOrDefault(-1) != a.taskId && SystemClock.uptimeMillis() < deadline) delay(AndroidScreen.POLL_MS)
-        screen.waitStable(AndroidScreen.SETTLE_CAP_MS)
+        screen.settleOpened()
         val profile = if (screen.isSystemPackage(pkg)) null else inProfileOf(pkg, a.userId)
         return Spill(OpenedElsewhere(pkg, screen.appLabel(pkg), pulledBack = true, inProfile = profile, byUser = byUser), null)
     }
@@ -287,7 +307,8 @@ internal class ScreenSpill(private val screen: AndroidScreen) {
                 val top = runCatching { screen.shell.topTaskId(screen.displayId) }.getOrDefault(-1)
                 if (top >= 0 && top != p.agentTop && top !in adopted) {
                     adopted += top
-                    screen.waitStable(AndroidScreen.SETTLE_CAP_MS)
+                    screen.markEventClock()
+                    screen.settleOpened()
                     val pkg = runCatching { screen.shell.packageOfTask(top) }.getOrNull() ?: p.packageName
                     val profile = inProfileOf(pkg, runCatching { screen.shell.userOfTask(top) }.getOrDefault(-1))
                     pendingReport = Spill(OpenedElsewhere(pkg, screen.appLabel(pkg), pulledBack = true, inProfile = profile), null)

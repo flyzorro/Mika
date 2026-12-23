@@ -53,6 +53,7 @@ import com.wangzan101.mika.ui.components.GroupCard
 import com.wangzan101.mika.ui.components.GroupLabel
 import com.wangzan101.mika.ui.components.ListRow
 import com.wangzan101.mika.ui.components.MikaButton
+import com.wangzan101.mika.ui.components.PageIntro
 import com.wangzan101.mika.ui.components.PageScaffold
 import com.wangzan101.mika.ui.components.RowValue
 import com.wangzan101.mika.ui.components.TileTone
@@ -70,6 +71,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.wangzan101.mika.chat.ui.isActive
 import com.wangzan101.mika.ui.openInBrowser
+import com.wangzan101.mika.cap.phone.setup.ShellGrantHints
 
 /** 兼容性自检页的文字(纯函数,便于测试):每项的名字、状态、下面那一句大白话。 */
 object SelfCheckCopy {
@@ -115,7 +117,13 @@ object SelfCheckCopy {
         )
     }
 
-    fun advice(a: Advice): String = tr(
+    fun advice(a: Advice): String = when (a) {
+        // 按厂商点名开发者选项里的那个开关,认不出的机型给通用说法
+        Advice.KeyInjectDenied -> tr(R.string.selfcheck_advice_key_denied) + " " + tr(ShellGrantHints.hintFor())
+        else -> tr(adviceText(a))
+    }
+
+    private fun adviceText(a: Advice): Int =
         when (a) {
             Advice.PhoneTooOld -> R.string.selfcheck_advice_too_old
             Advice.NoWirelessDebugging -> R.string.selfcheck_advice_no_wireless
@@ -126,6 +134,7 @@ object SelfCheckCopy {
             Advice.AllowBattery -> R.string.selfcheck_advice_battery
             Advice.SetUpPhoneControl -> R.string.selfcheck_advice_setup
             Advice.DisplayFailed -> R.string.selfcheck_advice_display
+            Advice.RootHelper -> R.string.selfcheck_advice_root_helper
             Advice.FocusShared -> R.string.selfcheck_advice_focus
             Advice.LaunchFailed -> R.string.selfcheck_advice_launch
             Advice.OpenedOnMainScreen -> R.string.selfcheck_advice_on_main
@@ -133,6 +142,7 @@ object SelfCheckCopy {
             Advice.ReadFailed -> R.string.selfcheck_advice_read
             Advice.BlankFrames -> R.string.selfcheck_advice_blank
             Advice.ActionFailed -> R.string.selfcheck_advice_action
+            Advice.KeyInjectDenied -> R.string.selfcheck_advice_key_denied
             Advice.FramesStopped -> R.string.selfcheck_advice_frames
             Advice.MainScreenChanged -> R.string.selfcheck_advice_main
             Advice.NoWebView -> R.string.selfcheck_advice_no_webview
@@ -144,14 +154,13 @@ object SelfCheckCopy {
             Advice.Error -> R.string.selfcheck_advice_error
             Advice.OutOfTime -> R.string.selfcheck_advice_out_of_time
             Advice.Cancelled -> R.string.selfcheck_advice_cancelled
-        },
-    )
+        }
 }
 
 /**
  * 设置 › 恢复与修复 › 兼容性自检:接上真实的自检。离开这一页就取消,取消时虚拟屏、自检页、网页标签当场放掉。
  * 有任务在跑时不让开始(两边会抢同一块主屏的注意)。[status] 是此刻的系统状态。
- * 另有一段手动的熄屏自检:主屏熄屏且锁定后验证任务用的那一套还灵不灵;开始之前先在页面上说明步骤。
+ * 另有一段手动的熄屏自检:主屏熄屏(有安全锁时还要锁定)后验证任务用的那一套还灵不灵;开始之前先在页面上说明步骤。
  */
 @Composable
 fun SelfCheckScreen(status: SystemStatus, onBack: () -> Unit) {
@@ -251,7 +260,7 @@ fun SelfCheckContent(
 ) {
     val running = state.phase == SelfCheckState.Phase.Running
     PageScaffold(stringResource(R.string.selfcheck_title), onBack) {
-        FooterNote(stringResource(R.string.selfcheck_intro))
+        PageIntro(stringResource(R.string.selfcheck_intro))
         if (running) {
             MikaButton(stringResource(R.string.selfcheck_cancel), onCancel, Modifier.fillMaxWidth().testTag("selfcheck-cancel"), kind = ButtonKind.Tonal)
         } else {

@@ -1,12 +1,15 @@
 package com.wangzan101.mika.core.action
 
+import com.wangzan101.mika.core.tool.StepTimer
+import com.wangzan101.mika.core.run.record.StepTiming
 import com.wangzan101.mika.core.tool.Risk
 import com.wangzan101.mika.core.safety.gate.ConfirmationGate
 import com.wangzan101.mika.core.safety.gate.Irreversible
-import com.wangzan101.mika.core.safety.guard.DIAGNOSTIC_VERBS
+import com.wangzan101.mika.core.safety.gate.TargetAppRestoreFailed
 import com.wangzan101.mika.core.safety.guard.GuardVerdict
 import com.wangzan101.mika.core.safety.guard.OperationGuards
 import com.wangzan101.mika.core.safety.guard.PAGE_READ_VERBS
+import com.wangzan101.mika.core.safety.guard.GuardCode
 import com.wangzan101.mika.core.safety.guard.GuardScope
 import com.wangzan101.mika.core.safety.guard.elementsHash
 import com.wangzan101.mika.core.safety.guard.resultFingerprint
@@ -40,9 +43,6 @@ import com.wangzan101.mika.core.run.SKIPPED_FOR_NEW_MESSAGE
 import com.wangzan101.mika.core.run.waitOrSteer
 import com.wangzan101.mika.core.tool.failCode
 import com.wangzan101.mika.core.capability.Paced
-
-/** 手机屏幕关卡无法恢复目标 App，交给 Agent 处理，当前动作没有执行。 */
-class TargetAppRestoreFailed(val packageName: String, message: String) : Exception(message)
 
 /**
  * 所有改变外部世界的动作唯一的执行入口:[ToolDispatcher.execute] 要一张 [ActionPass],只有这里有。
@@ -134,43 +134,38 @@ class ActionExecutor(
             null -> Unit
         }
         val policy = origin.policy
-        val readScope = reads?.takeIf { verb in PAGE_READ_VERBS }
-        val before = when {
-            offScreen -> emptyList()
-            readScope != null -> guards.beforeAction(call.name, args, verb in DIAGNOSTIC_VERBS, readScope)
-            else -> guards.beforeAction(call.name, args, verb in DIAGNOSTIC_VERBS)
-        }
+        // 执行前没有守卫结论(同一动作重复本身不算停滞,见 OperationGuards):守卫已叫停才不做
+        val before = emptyList<GuardVerdict>()
         if (guards.stop != null) return refuse("guard_stopped", origin, before)
-        if (policy.stopOnGuardWarning && before.isNotEmpty()) return refuse("guard_warning", origin, before)
         val writing = tools.writesScreen(call.name)
-        if (writing && !policy.gatedByCaller) {
-            try {
-                gate()
-            } catch (e: TargetAppRestoreFailed) {
-                val failure = ToolExecution(buildJsonObject {
-                    put("ok", false); put("error", "target_app_restore_failed"); put("message", e.message)
-                    put("package", e.packageName); put("executed", false); put("recoverable", true); put("counts_as_failure", false)
-                })
-                return ran(Step(call, args, origin, before, writing = false, offScreen, verb, null, followUp, reads, preset = failure))
-            } catch (_: com.wangzan101.mika.core.safety.gate.ScreenRecoveryRequired) {
-                // 等关卡时锁过屏:这一步按的是锁屏前的屏幕,不做;让模型重读现在的屏幕再决定
-                val notice = ToolExecution(buildJsonObject {
-                    put("ok", false); put("error", "screen_changed_during_lock"); put("executed", false)
-                    put("message", "The phone locked and was unlocked while the task was running. This pending action was not executed. Read the current screen and verify whether the previous action already completed before taking another action.")
-                })
-                return ran(Step(call, args, origin, before, writing = false, offScreen, verb, null, followUp, reads, preset = notice))
-            }
+        if (writing && !policy.gatedByCaller) try {
+            gate()
+        } catch (_: com.wangzan101.mika.core.safety.gate.ScreenRecoveryRequired) {
+            // 等关卡时锁过屏:这一步按的是锁屏前的屏幕,不做;让模型重读现在的屏幕再决定
+            val notice = ToolExecution(buildJsonObject {
+                put("ok", false); put("error", "screen_changed_during_lock"); put("executed", false)
+                put("message", "The phone locked and was unlocked while the task was running. This pending action was not executed. Read the current screen and verify whether the previous action already completed before taking another action.")
+            })
+            return ran(Step(call, args, origin, before, writing = false, offScreen, verb, null, followUp, reads, preset = notice))
+        } catch (e: TargetAppRestoreFailed) {
+            val failure = ToolExecution(buildJsonObject {
+                put("ok", false); put("error", TargetAppRestoreFailed.CODE); put("message", e.message)
+                put("package", e.packageName); put("executed", false); put("recoverable", true); put("counts_as_failure", false)
+            })
+            return ran(Step(call, args, origin, before, writing = false, offScreen, verb, null, followUp, reads, preset = failure))
         }
         // 没有可用的同意就不执行,也不计入失败熔断
         var d = decision.judge(call.name, args, origin)
-        // 不在屏上、工具声明要问的一步(会改动东西的 root 命令):调用方问得到人就当场问,同意了按这次同意再判一次;
+        // 不在屏上、工具声明要问的一步(拨号、重置清空):调用方问得到人就当场问,同意了按这次同意再判一次;
         // 问不到人(这次运行不能问、调用方不是模型单步)就不做,照被拦下记
-        val ask = if (d is Decision.Required || d is Decision.Denied) tools.approvalRisk(call.name, args)?.ask else null
+        val declared = if (d is Decision.Required || d is Decision.Denied) tools.approvalRisk(call.name, args) else null
+        val ask = declared?.ask
         if (ask != null) {
             val hit = Irreversible(ask.action, ask.content)
-            val answer = (if (d is Decision.Required) followUp.approve(ask) else null)
+            val answer = (if (d is Decision.Required) followUp.approve(ask, declared.taskWide) else null)
                 ?: return declined(call, args, origin, before, hit, ToolExecution(Refusals.unavailable()), followUp, "approval_unavailable")
-            if (answer.content["ok"] != JsonPrimitive(true)) return declined(call, args, origin, before, hit, answer, followUp, "confirmation_declined")
+            if (answer.content["ok"] != JsonPrimitive(true)) return declined(call, args, origin, before, hit, answer, followUp,
+                if (answer.content["error"] == JsonPrimitive("approval_unavailable")) "approval_unavailable" else "confirmation_declined")
             d = decision.judge(call.name, args, origin)
         }
         when (d) {
@@ -195,10 +190,7 @@ class ActionExecutor(
         dwelt.stop?.let { stop ->
             return ran(Step(call, args, origin, before, writing = false, offScreen, verb, null, followUp, reads, preset = stop, pacedMs = paced + dwelt.waitMs))
         }
-        if (writing) {
-            guards.noteAction()
-            decision.noteWrite(call.name)
-        }
+        if (writing) guards.noteAction()
         val step = Step(call, args, origin, before, writing, offScreen, verb, (d as? Decision.Traced)?.detail, followUp, reads, note = note,
             pacedMs = paced + dwelt.waitMs, idleScrolls = dwelt.idleScrolls, outward = site != null)
         // 动作一旦开始就做完并记下:脚本超时、任务取消都不能把它掐在半中间、漏掉记录
@@ -206,7 +198,7 @@ class ActionExecutor(
         site?.let(tools::outwardStart)
         var done = false
         try {
-            val outcome = if (policy.actionCapMs == null) ran(step) else {
+            val outcome = if (!policy.finishOnceStarted) ran(step) else {
                 // 先在可取消区取得执行权，再保护脚本动作与记录；不能在 NonCancellable 内等人工交回。
                 suspend fun finishAction() = withContext(NonCancellable) { ran(step) }
                 tools.withScreenControl(call.name, successful = {
@@ -259,7 +251,9 @@ class ActionExecutor(
         // 改状态的动作:记下执行前账本的位置,之后(含这次结果自带的那一屏)有没有重新读过由回答前的核对来看
         val changes = tools.declaredRisk(call.name) != Risk.Read && (s.offScreen || ClassifiedRisk.changesState(s.verb))
         val mark = tools.ledgerMark()
-        val raw = (s.preset ?: offScreen?.exhausted(call.name)?.let { ToolExecution(it) } ?: execute(s, sub))
+        // 这一步里等界面、打字、读屏、截图、认字、动作本身各花了多久(端口往里记;脚本的子步各装各的,不重复算)
+        val timer = StepTimer()
+        val raw = (s.preset ?: offScreen?.exhausted(call.name)?.let { ToolExecution(it) } ?: withContext(timer) { execute(s, sub) })
             .let { r -> s.note?.let { r.with(content = JsonObject(r.content + it)) } ?: r }
             .let { r -> if (s.pacedMs > 0) r.with(waitMs = r.waitMs + s.pacedMs) else r }
             .let { r -> if (s.idleScrolls > 0) r.with(record = JsonObject(r.record + ("idleScrolls" to JsonPrimitive(s.idleScrolls)))) else r }
@@ -280,7 +274,7 @@ class ActionExecutor(
         val elements = resolved.screenElements ?: resolved.content["elements"] as? JsonArray
         val beforeFrameProgress = guards.progressVersion
         elementsHash(elements)?.let { after += guards.frame("$n:${call.id}", it) }
-        if (guards.progressVersion != beforeFrameProgress) after.removeAll { it.code == "no_progress" }
+        if (guards.progressVersion != beforeFrameProgress) after.removeAll { it.code == GuardCode.NoProgress }
         if (!s.offScreen) {
             if (s.verb in PAGE_READ_VERBS) {
                 // 读到画面上次变化以来没读到过的内容(新的一屏、整页换了起点、脚本给出新结果)不算重读
@@ -288,7 +282,7 @@ class ActionExecutor(
                 val beforeReadProgress = guards.progressVersion
                 after += if (s.reads != null) guards.read(call.name, guards.firstSeen(fp, s.reads), s.reads, fp)
                 else guards.read(call.name, guards.firstSeen(fp), fingerprint = fp)
-                if (guards.progressVersion != beforeReadProgress) after.removeAll { it.code == "no_progress" }
+                if (guards.progressVersion != beforeReadProgress) after.removeAll { it.code == GuardCode.NoProgress }
             } else if (s.writing && resolved.changed != false && resolved.content["ok"] == JsonPrimitive(true)) {
                 guards.pageChanged()
             }
@@ -304,7 +298,12 @@ class ActionExecutor(
             Frames.WhenChanged -> (exec.image ?: exec.frame)?.takeIf { exec.changed != false }?.let(recorder::saveFrame)
             Frames.None -> null
         }
-        recorder.result(n, call.name, s.verb, content, exec.record, exec.changed, shotId, durationMs, policy.source, call.id, exec.waitMs)
+        recorder.result(n, call.name, s.verb, content, exec.record, exec.changed, shotId, durationMs, policy.source, call.id, exec.waitMs,
+            timing = StepTiming(
+                settleMs = timer.settleMs, typeMs = timer.typeMs, paceMs = exec.waitMs,
+                readMs = timer.ms(StepTimer.Part.Read), shotMs = timer.ms(StepTimer.Part.Shot),
+                ocrMs = timer.ms(StepTimer.Part.Ocr), gestureMs = timer.ms(StepTimer.Part.Gesture),
+            ))
         if (recorder.savesScreens) exec.playback?.let { capture ->
             val beforeId = capture.before?.let(recorder::saveFrame)
             val afterId = capture.after?.let(recorder::saveFrame)
@@ -320,8 +319,9 @@ class ActionExecutor(
 
     private suspend fun execute(s: Step, sub: SubActions?): ToolExecution {
         val call = if (s.offScreen && offScreen != null) offScreen.capTimeout(s.call, s.args) else s.call
-        val cap = s.origin.policy.actionCapMs ?: return tools.execute(call, pass, s.origin.step, sub)
-        // 动作自己有上限
+        val cap = s.origin.policy.actionCapMs
+        // 每个单步动作都有总时限(见 [OriginPolicy.actionCapMs]);容器里的动作各自有时限,外层不再套(见 [AgentTool.boundedInside])
+        if (tools.boundedInside(call.name)) return tools.execute(call, pass, s.origin.step, sub)
         return withTimeoutOrNull(cap) { tools.execute(call, pass, s.origin.step, sub) } ?: ToolExecution(buildJsonObject {
             put("ok", false); put("error", "action_timeout"); put("message", "the action did not finish within ${cap / 1000} s; read the screen before going on")
         })

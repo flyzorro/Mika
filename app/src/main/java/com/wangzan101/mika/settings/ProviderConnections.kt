@@ -1,8 +1,8 @@
 package com.wangzan101.mika.settings
 
 import com.wangzan101.mika.core.model.ListedModel
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // 服务商存储:连接、记住模型、验证状态与移除服务商
 /**
@@ -43,6 +43,7 @@ fun ProviderStore.connect(
     signIn: String? = null,
     typed: Set<String> = emptySet(),
     untested: Boolean = false,
+    nickname: String? = null,
 ): Provider {
     return synchronized(this) {
         val found = findOrAddProvider(name, kind, baseUrl, signIn)
@@ -53,12 +54,78 @@ fun ProviderStore.connect(
             verifiedModels = found.verifiedModels + verified, typedModels = found.typedModels + typed,
             // 这次没测、这家也没有核实过的模型、也没列过列表,才是「没测过」;别的情况一律按测过
             savedUntested = untested && verified.isEmpty() && found.verifiedModels.isEmpty() && listed.isEmpty(),
+            // 这次没填备注就留着原来的;备注不参与找同一家(见 [Provider.nickname])
+            nickname = Provider.cleanNickname(nickname) ?: found.nickname,
         )
         _providers.value = _providers.value.map { if (it.id == p.id) p else it }
         repairUnavailableReasoningEfforts()
         if (apiKey != null) setKey(p.id, apiKey)
         writeConfig()
         return p
+    }
+}
+
+/** 改这家的备注(见 [Provider.nickname]);空的就是去掉备注。和其它改动一样在锁里改、写同一个配置文件。 */
+fun ProviderStore.setProviderNickname(providerId: String, nickname: String?) {
+    synchronized(this) {
+        val p = provider(providerId) ?: return
+        val clean = Provider.cleanNickname(nickname)
+        if (p.nickname == clean) return
+        _providers.value = _providers.value.map {
+            if (it.id == providerId) it.copy(nickname = clean) else it
+        }
+        writeConfig()
+    }
+}
+
+/**
+ * 这家能否就地改接口地址:账号授权登录的服务商(ChatGPT、xAI、OAuth 登录的如 OpenRouter)由登录流程托管地址,不能改。
+ * [updateProviderBaseUrl] 和详情页地址行是否可点都只看这一处。
+ */
+val Provider.canEditBaseUrl: Boolean
+    get() = kind != ProviderConfig.Kind.ChatGpt && kind != ProviderConfig.Kind.Xai && signIn == null
+
+/**
+ * 就地修改已保存服务商的接口地址;保留服务商 id、Key 池、模型选择、备援链、模型组与模型级设置,
+ * 同步清理旧缓存模型条目上绑定的单模型端点,并按新地址重算预设会话头。
+ * 不能改地址的服务商见 [canEditBaseUrl]。
+ */
+fun ProviderStore.updateProviderBaseUrl(providerId: String, rawBaseUrl: String): BaseUrlUpdate {
+    val clean = Provider.cleanBaseUrl(rawBaseUrl) ?: return BaseUrlUpdate.Invalid
+    return synchronized(this) {
+        val current = provider(providerId) ?: return BaseUrlUpdate.Unsupported
+        if (!current.canEditBaseUrl) return BaseUrlUpdate.Unsupported
+        if (ProviderConnection.normalizeUrl(current.baseUrl) == clean) {
+            return BaseUrlUpdate.Unchanged
+        }
+        val oldHost = current.baseUrl.trim().toHttpUrlOrNull()?.host
+        val newHost = clean.toHttpUrlOrNull()?.host
+        val updatedName = if (oldHost != null && newHost != null && current.name == oldHost) newHost else current.name
+        val nextKey = ProviderConnection.keyOf(current.kind, clean, updatedName)
+        if (_providers.value.any { it.id != providerId && it.key == nextKey && it.signIn == current.signIn }) {
+            return BaseUrlUpdate.Duplicate
+        }
+        val updatedModels = current.models?.map { if (it.endpoint != null) it.copy(endpoint = null) else it }
+        val updatedSessionHeader = ProviderPresets.forBaseUrl(clean)?.sessionHeader
+        val updatedProvider = current.copy(
+            baseUrl = clean,
+            name = updatedName,
+            models = updatedModels,
+            sessionHeader = updatedSessionHeader,
+        )
+        val updatedProviders = _providers.value.map { if (it.id == providerId) updatedProvider else it }
+        val updatedConfigs = _configs.value.map { c ->
+            if (c.providerId == providerId) c.copy(baseUrl = clean, name = updatedName) else c
+        }
+        try {
+            writeAtomically(configFile, configJson(providers = updatedProviders, configs = updatedConfigs))
+        } catch (_: Exception) {
+            return BaseUrlUpdate.SaveFailed
+        }
+        _providers.value = updatedProviders
+        _configs.value = updatedConfigs
+        health.clearProvider(providerId)
+        BaseUrlUpdate.Updated
     }
 }
 
@@ -108,7 +175,7 @@ fun ProviderStore.markTyped(providerId: String, model: String) {
 fun ProviderStore.removeProvider(providerId: String) {
     synchronized(this) {
         if (provider(providerId)?.kind == ProviderConfig.Kind.ChatGpt) {
-            writeAtomically(chatGptHostFile, buildJsonObject { put("hostId", chatGptRegistration().first) }.toString())
+            forgetChatGptClient()
         }
         _providers.value = _providers.value.filterNot { it.id == providerId }
         val gone = _configs.value.filter { it.providerId == providerId }.map { it.id }.toSet()
@@ -121,6 +188,7 @@ fun ProviderStore.removeProvider(providerId: String) {
         _roles.value = _roles.value.keepOnly(_configs.value.map { it.id }.toSet(), usableGroupIds())
         prune()
         if (providerId in keys) setKey(providerId, "")
+        clearProviderHeaders(providerId)
         _providerKeyRevisions.value -= providerId
         writeConfig()
     }

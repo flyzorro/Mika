@@ -27,9 +27,9 @@ class CapsuleTileService : TileService() {
         super.onStartListening()
         listening?.cancel()
         listening = scope.launch {
-            combine(flags.capsuleModeChanges(), flags.quitChanges(), ScreenAccessibility.instance) { mode, quit, service ->
-                Triple(mode, quit, service != null)
-            }.collect { (mode, quit, ready) -> refresh(mode, quit, ready) }
+            combine(flags.capsuleModeChanges(), ScreenAccessibility.instance) { mode, service ->
+                mode to (service != null)
+            }.collect { (mode, ready) -> refresh(mode, ready) }
         }
     }
 
@@ -50,7 +50,7 @@ class CapsuleTileService : TileService() {
     }
 
     private fun toggle() {
-        when (CapsuleTilePolicy.action(flags.capsuleMode(), ScreenAccessibility.instance.value != null, flags.quitRequested())) {
+        when (CapsuleTilePolicy.action(flags.capsuleMode(), ScreenAccessibility.instance.value != null)) {
             CapsuleTileAction.TurnOff, CapsuleTileAction.TurnOn -> flags.toggleCapsule()
             CapsuleTileAction.OpenApp -> {
                 Toast.makeText(this, tr(R.string.capsule_tile_setup), Toast.LENGTH_LONG).show()
@@ -58,22 +58,23 @@ class CapsuleTileService : TileService() {
                 if (Build.VERSION.SDK_INT >= 34) startActivityAndCollapse(PendingIntent.getActivity(
                     this, 7410, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                 else {
-                    @Suppress("DEPRECATION")
+                    // 34 以下没有 PendingIntent 版本,只能用旧接口
+                    @Suppress("DEPRECATION", "StartActivityAndCollapseDeprecated")
                     startActivityAndCollapse(intent)
                 }
             }
         }
-        refresh(flags.capsuleMode(), flags.quitRequested(), ScreenAccessibility.instance.value != null)
+        refresh(flags.capsuleMode(), ScreenAccessibility.instance.value != null)
     }
 
-    private fun refresh(mode: CapsuleMode, quit: Boolean, ready: Boolean) {
+    private fun refresh(mode: CapsuleMode, ready: Boolean) {
         val tile = qsTile ?: return
         tile.label = tr(R.string.capsule_tile_label)
         tile.icon = Icon.createWithResource(this, R.drawable.ic_notification)
-        tile.state = if (mode != CapsuleMode.Off && !quit && ready) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+        tile.state = if (mode != CapsuleMode.Off && ready) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         tile.subtitle = tr(when {
             mode == CapsuleMode.Off -> R.string.capsule_mode_off
-            quit || !ready -> R.string.capsule_tile_setup
+            !ready -> R.string.capsule_tile_setup
             mode == CapsuleMode.DuringTasks -> R.string.capsule_mode_tasks
             else -> R.string.capsule_mode_always
         })

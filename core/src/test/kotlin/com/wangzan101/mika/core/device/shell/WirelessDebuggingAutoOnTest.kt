@@ -37,22 +37,25 @@ class WirelessDebuggingAutoOnTest {
     private val switch = FakeSwitch()
     private var wants = true
     private var canWrite = true
+    private var usable = true
     private var clock = 0L
 
     private fun TestScope.autoOn() = WirelessDebuggingAutoOn(
-        wants = { wants }, canWrite = { canWrite }, read = switch::read, write = switch::write,
+        wants = { wants }, canWrite = { canWrite }, usable = { usable }, read = switch::read, write = switch::write,
         now = { clock + testScheduler.currentTime },
     )
 
     @Test
     fun decideNeedsConsentPermissionAndWifi() {
-        fun d(wants: Boolean = true, canWrite: Boolean = true, wifi: Boolean = true, blocked: AutoOnBlock? = null, writes: Int = 0, since: Long = Long.MAX_VALUE) =
-            WirelessDebuggingAutoOn.decide(wants, canWrite, wifi, blocked, writes, since)
+        fun d(wants: Boolean = true, canWrite: Boolean = true, wifi: Boolean = true, blocked: AutoOnBlock? = null, writes: Int = 0, since: Long = Long.MAX_VALUE, usable: Boolean = true) =
+            WirelessDebuggingAutoOn.decide(wants, canWrite, wifi, blocked, writes, since, usable)
 
         assertEquals(AutoOnGate.Act, d())
         // 用户关掉了这一项:不管别的,一律不写
         assertEquals(AutoOnGate.Skip(AutoOnSkip.Declined), d(wants = false, blocked = AutoOnBlock.NotAllowedHere, wifi = false))
         assertEquals(AutoOnGate.Skip(AutoOnSkip.NoPermission), d(canWrite = false))
+        // 这台手机没有无线调试:授权、Wi-Fi 都在也不写
+        assertEquals(AutoOnGate.Skip(AutoOnSkip.Unsupported), d(usable = false))
         assertEquals(AutoOnGate.Skip(AutoOnSkip.NoWifi), d(wifi = false))
         AutoOnBlock.entries.forEach { assertEquals(AutoOnGate.Skip(AutoOnSkip.Blocked), d(blocked = it)) }
         assertEquals(AutoOnGate.Skip(AutoOnSkip.Blocked), d(writes = WirelessDebuggingAutoOn.MAX_WRITES))
@@ -111,7 +114,11 @@ class WirelessDebuggingAutoOnTest {
         switch.throws = true
         assertFalse(a.turnOn())
         assertEquals(AutoOnBlock.Refused, a.blocked.value)
+        // 系统抛出的原因留着给设置页和诊断信息;重新开始时清掉
+        assertEquals("denied", a.refusal)
         assertFalse(a.writing)
+        a.reset()
+        assertNull(a.refusal)
     }
 
     @Test
@@ -137,6 +144,14 @@ class WirelessDebuggingAutoOnTest {
         wants = false
         val a = autoOn()
         assertEquals(AutoOnGate.Skip(AutoOnSkip.Declined), a.gate(wifi = true))
+        assertEquals(0, switch.writes)
+    }
+
+    @Test
+    fun unsupportedPhoneNeverWrites() = runTest {
+        usable = false
+        val a = autoOn()
+        assertEquals(AutoOnGate.Skip(AutoOnSkip.Unsupported), a.gate(wifi = true))
         assertEquals(0, switch.writes)
     }
 }

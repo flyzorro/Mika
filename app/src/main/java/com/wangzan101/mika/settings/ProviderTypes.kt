@@ -94,14 +94,43 @@ data class Provider(
     val contextSettings: Map<String, ModelContextSettings> = emptyMap(),
     /** 用户说的某个模型能不能看图(按模型名):比列表和预设初值都算数,见 [ModelOptions.seesImages]。 */
     val visionOverrides: Map<String, Boolean> = emptyMap(),
-    /** 这家每天所有模型、用途合计的已报告 Token 预算；null 不限制。 */
-    val dailyTokenBudget: Long? = null,
     /** OpenAI 直连和 ChatGPT 登录的速度档位，按模型名保存。 */
     val serviceTiers: Map<String, OpenAiServiceTier> = emptyMap(),
     /** 用户标为 TTS 的模型名，独立于对话用途和服务商模型列表。 */
     val ttsModels: Set<String> = emptySet(),
+    /**
+     * 用户给这个账号起的备注(如「工作」「个人」),只用来显示,界面上写成「名字(备注)」(见 ModelsCopy.providerName)。
+     * 不进 [key]、不进 id,也不参与找同一家服务商:改备注不会新建服务商,也碰不到 Key。没起为 null;存之前经 [cleanNickname]。
+     */
+    val nickname: String? = null,
 ) {
     val key: String get() = ProviderConnection.keyOf(kind, baseUrl, name)
+
+    companion object {
+        /** 备注最多几个字(按码点算)。 */
+        const val MAX_NICKNAME = 32
+
+        /** 备注统一这样整理:去掉控制字符和首尾空白,截到 [MAX_NICKNAME] 个字;空的算没起(null)。 */
+        fun cleanNickname(raw: String?): String? {
+            val text = raw?.filterNot { it.isISOControl() }?.trim()?.ifEmpty { null } ?: return null
+            val n = text.codePointCount(0, text.length)
+            return if (n <= MAX_NICKNAME) text else text.substring(0, text.offsetByCodePoints(0, MAX_NICKNAME)).trimEnd()
+        }
+
+        /** 整理用户填的服务商接口地址:去掉首尾空白与结尾多余斜杠,校验为带主机名且不含查询参数或片段的 http/https 地址;非法返回 null。 */
+        fun cleanBaseUrl(raw: String): String? {
+            val trimmed = raw.trim().ifEmpty { return null }
+            if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return null
+            if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) return null
+            val afterScheme = trimmed.substringAfter("://")
+            if (afterScheme.isEmpty() || afterScheme.startsWith("/") || afterScheme.startsWith("\\")) return null
+            if (trimmed.contains("{account_id}")) return null
+            val url = trimmed.toHttpUrlOrNull() ?: return null
+            if (url.host.isBlank()) return null
+            if (url.query != null || url.fragment != null) return null
+            return url.toString().trimEnd('/')
+        }
+    }
 
     fun supportsServiceTier(model: String, endpoint: ModelEndpoint? = models?.firstOrNull { it.id == model }?.endpoint): Boolean {
         if (kind != ProviderConfig.Kind.OpenAiResponses && kind != ProviderConfig.Kind.ChatGpt) return false
@@ -121,11 +150,16 @@ data class Provider(
         kind != ProviderConfig.Kind.ChatGpt && kind != ProviderConfig.Kind.Xai && models?.isEmpty() == true && model !in verifiedModels
 }
 
+/** 就地修改服务商接口地址的结果。 */
+enum class BaseUrlUpdate { Updated, Unchanged, Invalid, Unsupported, Duplicate, SaveFailed }
+
 /** OkHttp 把超时换算为 Int 毫秒，秒数必须在换算后仍能存下。 */
 internal val MODEL_READ_TIMEOUT_SECONDS = 1..(Int.MAX_VALUE / 1_000)
 
-/** 各用途备援链最长几位。支持多达 8 层瀑布级联（Waterfall Cascade）。 */
-internal const val MAX_MAIN_FALLBACKS = 8
+/** 模型请求的全局默认读超时(秒);单个模型没配读超时时用它。 */
+internal const val DEFAULT_MODEL_READ_TIMEOUT_SECONDS = 120
+
+/** 各用途备援链最长几位。 */
 internal const val MAX_FALLBACKS = 8
 
 /**
@@ -141,6 +175,12 @@ data class ModelContextSettings(val windowTokens: Int? = null, val triggerTokens
     fun validFor(modelWindow: Int): Boolean = (windowTokens == null || windowTokens > 0) &&
         (triggerTokens == null || (triggerTokens > 0 && triggerTokens == limits(modelWindow).trigger)) &&
         (readTimeoutSeconds == null || readTimeoutSeconds in MODEL_READ_TIMEOUT_SECONDS)
+}
+
+/** 对话里对主模型的覆盖：一个具体模型或一个模型组；null 表示跟随全局。 */
+sealed interface ModelChoice {
+    data class Model(val configId: String) : ModelChoice
+    data class Group(val groupId: String) : ModelChoice
 }
 
 /** 一个用途选了什么:一个具体模型、一个模型组、用主模型,或不用(只有看图可以不用)。 */
@@ -203,10 +243,11 @@ data class RoleChoices(
         is RoleChoice.Group, RoleChoice.Off, null -> null
     }
 
-    /** 两个用途是否解析到同一条配置;任一用途没配时不算相同。 */
+    /** 两个用途是否解析到同一条配置或同一个模型组;任一用途没配时不算相同。 */
     fun sameModel(first: ModelRole, second: ModelRole): Boolean {
-        val a = resolve(first) ?: return false
-        return a == resolve(second)
+        resolveConfig(first)?.let { return it == resolveConfig(second) }
+        val g = resolveGroup(first) ?: return false
+        return g == resolveGroup(second)
     }
 
     /** 这个用途实际用的组 id:「用主模型」取主模型的;具体模型、不用、或主模型还没选时为 null。 */
@@ -274,9 +315,11 @@ data class RoleChoices(
 
 /**
  * 建一个模型客户端时额外给的:[headers] 每个请求都带(客户端标识、会话号,见 [ClientHeaders]);
- * [maxOutputTokens] 限制回复长度(连接测试用),null 按适配器默认;[reasoningEffort] 是这个用途选的思考强度;
+ * [maxOutputTokens] 限制回复长度(连接测试、主动能力的短回复用),null 按适配器默认(模型资料写明的上限或默认值,见 [com.wangzan101.mika.core.model.OutputLimit]);[reasoningEffort] 是这个用途选的思考强度;
  * [thinkingTypes] 是模型列表写明这个模型接受的思考方式(见 [ListedModel.thinkingTypes]),没说为 null;
  * [readTimeoutSeconds] 是这条配置单独的读超时,慢速本地推理(#295)可调大,null 用全局默认(120 秒)。
+ * [promptCacheKey] 是这次请求所属对话的会话号([com.wangzan101.mika.core.model.ModelSession.id]),Chat Completions 和 Responses
+ * 发作 `prompt_cache_key`,让同一段对话的请求落到同一处、命中提示词缓存;null 不发。
  */
 data class ClientSetup(
     val headers: Map<String, String> = emptyMap(),
@@ -285,6 +328,7 @@ data class ClientSetup(
     val thinkingTypes: List<String>? = null,
     val readTimeoutSeconds: Int? = null,
     val serviceTier: OpenAiServiceTier? = null,
+    val promptCacheKey: String? = null,
 )
 
 /** 「测试并保存」试调用(见 [ProviderStore.probe])的结果。 */

@@ -73,12 +73,17 @@ class WechatImagesTest {
         assertNull(message.copy(messageId = null).userContent())
         assertNull(message.copy(fromUserId = "").userContent())
         assertEquals("", message.copy(items = listOf(WechatItem(type = 2))).userContent()!!.text)
-        assertNull(message.copy(items = listOf(WechatItem(type = 3))).userContent())
+        // 语音、文件、视频不丢:交出来让渠道回一句不支持
+        assertTrue(content.unsupported)
+        assertTrue(message.copy(items = listOf(WechatItem(type = 3))).userContent()!!.unsupported)
+        assertTrue(message.copy(items = listOf(WechatItem(type = 4))).userContent()!!.unsupported)
+        assertFalse(message.copy(items = listOf(WechatItem(type = 1, textItem = WechatText("hi")))).userContent()!!.unsupported)
         assertEquals(9, message.copy(items = List(9) { WechatItem(type = 2) }).userContent()!!.images.size)
     }
 
     @Test fun quoteIsOnlyAnImageFallbackForTextMessages() {
         val quote = """{"type":1,"text_item":{"text":"see this"},"ref_msg":{"message_item":{"type":2}}}"""
+        val quotedFile = """{"type":1,"text_item":{"text":"see this"},"ref_msg":{"message_item":{"type":3}}}"""
         val direct = """{"type":2,"image_item":{"media":{"encrypt_query_param":"new"}}}"""
         fun content(items: String) = Json.decodeFromString(WechatMessage.serializer(), """{
             "message_id":1,"message_type":1,"from_user_id":"owner","item_list":[$items]
@@ -87,6 +92,8 @@ class WechatImagesTest {
         // An explicitly referenced image with missing media must use the normal failed-image path.
         assertEquals(2, content(quote).references.single().item?.type)
         assertEquals(listOf("new"), content("$quote,$direct").images.map { it.media?.encryptQueryParam })
+        assertFalse(content(quote).unsupported)
+        assertTrue(content(quotedFile).unsupported)
         assertTrue(content("""$quote,{"type":4}""").references.isEmpty())
     }
 

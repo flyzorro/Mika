@@ -65,6 +65,8 @@ internal fun filterLanguages(query: String): List<AppLanguage> {
             AppLanguage.System -> "system follow 跟随系统"
             AppLanguage.SimplifiedChinese -> "chinese 简体中文 中文"
             AppLanguage.TraditionalChinese -> "chinese 繁體中文 繁体中文 中文"
+            AppLanguage.Uyghur -> "uyghur ئۇيغۇرچە 维吾尔语 维文"
+            AppLanguage.UyghurLatin -> "uyghur latin uyghurche ULY 拉丁维吾尔语 拉丁维文"
             AppLanguage.English -> "english 英文 英语"
             AppLanguage.Japanese -> "japanese 日本語 日文 日语"
             AppLanguage.Korean -> "korean 한국어 韩文 韩语"
@@ -75,6 +77,7 @@ internal fun filterLanguages(query: String): List<AppLanguage> {
             AppLanguage.Arabic -> "arabic العربية 阿拉伯语"
             AppLanguage.Persian -> "persian فارسی 波斯语"
             AppLanguage.Turkish -> "turkish türkçe 土耳其语"
+            AppLanguage.Vietnamese -> "vietnamese tiếng việt 越南语"
         }.lowercase().contains(q)
     }
 }
@@ -167,7 +170,7 @@ internal fun LanguagePromptDialog(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                stringResource(R.string.file_library_empty),
+                                stringResource(R.string.sheet_no_matches),
                                 style = MikaType.Caption,
                                 color = colors.ink3,
                             )

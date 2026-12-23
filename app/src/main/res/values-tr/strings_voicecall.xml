@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="voicecall_see_task_page">Sizin müdahaleniz gerekiyor — görev sayfasını açın</string>
-    <string name="voicecall_task_paused">Görev duraklatıldı</string>
     <string name="voicecall_task_running">İşleniyor</string>
     <string name="voicecall_task_done">Tamamlandı</string>
     <string name="voicecall_task_open">İlerleyişi gör</string>
@@ -25,6 +24,7 @@
     <string name="voicecall_idle_line">Hâlâ orada mısın? Bir şey duymazsam kapatacağım.</string>
     <string name="voicecall_ended_background">Devam etmek için Mika\'ya dönün</string>
     <string name="voicecall_error_auth">Ses kimlik bilgileri reddedildi — ayarları kontrol edin</string>
+    <string name="voicecall_error_model_unavailable">Seçilen ses modeli kullanılamıyor — başka bir model seçin</string>
     <string name="voicecall_error_timeout">Bağlantı zaman aşımına uğradı — tekrar deneyin</string>
     <string name="voicecall_error_disconnected">Bağlantı kesildi</string>
     <string name="voicecall_error_rate_limited">Çok fazla istek — kısa süre sonra tekrar deneyin</string>
@@ -63,12 +63,11 @@
     <string name="voicecall_log_end_idle">Arama bitti · %1$s · uzun süre sessiz</string>
     <string name="voicecall_log_silent">Sesli arama · %1$s · konuşulmadı</string>
     <string name="voicecall_log_live">Görüşmede</string>
-    <string name="voicecall_more">Diğer</string>
-    <string name="voicecall_records">Arama geçmişi</string>
+    <string name="voicecall_records">Sesli sohbet geçmişi</string>
     <string name="voicecall_records_hint">Sohbette görmek için birine dokunun</string>
-    <string name="voicecall_records_empty">Bu sohbette henüz arama yok</string>
+    <string name="voicecall_records_empty">Bu sohbette henüz sesli sohbet yok</string>
     <string name="voicecall_records_silent">Konuşulmadı</string>
-    <string name="voicecall_settings">Arama ayarları</string>
+    <string name="voicecall_settings">Sesli sohbet ayarları</string>
     <string name="voicecall_bar">Görüşmede · aramaya dön</string>
     <string name="voicecall_last_call">Son arama · %1$s</string>
 </resources>

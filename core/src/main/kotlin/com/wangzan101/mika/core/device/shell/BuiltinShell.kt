@@ -92,6 +92,11 @@ enum class HelperRestart {
      * 有的手机没有能用的无线调试,只能走这条路,所以这时不提示去打开无线调试。
      */
     UsbCommand,
+    /**
+     * 用 USB 启动命令起过,命令顺带打开了本机 `adb tcpip` 端口,Mika 的钥匙也被认了:到下次重启前,
+     * 助手停了、Mika 更新了,Mika 都自己经这个端口起助手;重启后端口关了,再运行一次命令。
+     */
+    LocalPort,
     /** 经 Shizuku 起助手:不需要无线调试或电脑命令。 */
     Shizuku,
 }
@@ -100,7 +105,7 @@ enum class HelperRestart {
 sealed interface PairingDiscovery {
     data object Idle : PairingDiscovery
     data object Searching : PairingDiscovery
-    data class Found(val port: Int) : PairingDiscovery
+    data class Found(val port: Int, internal val otherPorts: List<Int> = emptyList()) : PairingDiscovery
 }
 
 /**
@@ -124,14 +129,8 @@ interface BuiltinShellControl {
     /** 用户打开了「用 root 启动」且此刻能用:看门狗先经 su 起助手(状态是正在连接时,界面说正在用 root 启动)。 */
     val rootStart: Boolean get() = false
 
-    /** 此刻优先走 Shizuku 起助手(非仅无线调试模式且 Shizuku 已就绪)。 */
+    /** 此刻优先走 Shizuku 起助手(Shizuku 已就绪)。 */
     val shizukuStart: Boolean get() = false
-
-    /** 当前选择的启动通道。 */
-    val transport: ShellTransport get() = ShellTransport.Auto
-
-    /** 切换启动通道。 */
-    fun selectTransport(transport: ShellTransport) {}
 
     /** 开始找配对端口(用户正在去打开配对窗口)。重复调用无害:还在找就从这时起重新计时。 */
     fun startDiscovery()

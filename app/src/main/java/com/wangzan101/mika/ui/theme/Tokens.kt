@@ -72,6 +72,8 @@ object MikaRadius {
     val Button = 14.dp
     val Card = 16.dp
     val Bubble = 20.dp
+    /** 聊天里用户、回答气泡的圆角。 */
+    val ChatBubble = 16.dp
     /** 大卡片、对话框、底部弹窗。 */
     val Sheet = 24.dp
 }
@@ -84,10 +86,10 @@ object MikaShapes {
     val Sheet = RoundedCornerShape(MikaRadius.Sheet)
     /** 底部弹窗:上面两个角圆、下面直角。 */
     val SheetTop = RoundedCornerShape(topStart = MikaRadius.Bubble, topEnd = MikaRadius.Bubble)
-    /** 用户消息气泡:右下角是尾角。 */
-    val UserBubble = RoundedCornerShape(MikaRadius.Bubble, MikaRadius.Bubble, MikaRadius.BubbleTail, MikaRadius.Bubble)
-    /** Mika 的回答:左下角是尾角,和用户气泡对称。 */
-    val AnswerBubble = RoundedCornerShape(MikaRadius.Bubble, MikaRadius.Bubble, MikaRadius.Bubble, MikaRadius.BubbleTail)
+    /** 用户消息气泡:四角一样,和卡片同一种圆角;谁说的靠颜色和左右分。 */
+    val UserBubble = RoundedCornerShape(MikaRadius.ChatBubble)
+    /** Mika 的回答:四角一样,和用户气泡、下面的任务卡片、文件卡片一致。 */
+    val AnswerBubble = RoundedCornerShape(MikaRadius.ChatBubble)
     val Button = RoundedCornerShape(MikaRadius.Button)
     val Tile = RoundedCornerShape(MikaRadius.Tile)
     /** 输入栏外壳:固定圆角,多行时圆角不变(不像 [Pill] 那样随高度变圆)。 */

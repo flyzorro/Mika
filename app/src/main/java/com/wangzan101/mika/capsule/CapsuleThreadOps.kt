@@ -1,5 +1,6 @@
 package com.wangzan101.mika.capsule
 
+import android.view.Choreographer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import com.wangzan101.mika.chat.ConversationStore
@@ -13,18 +14,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import com.wangzan101.mika.capsule.CapsuleController.Companion.IME_SHRINK_JUMP_DP
 
 // 胶囊:空闲对话的加载、翻历史与定时淡出
 /** 点开空闲图标:先读用户此刻在哪个对话([loadIdle]),再展开(来回由 [updateThread] 读)。 */
-internal fun CapsuleController.openIdle() {
+internal fun CapsuleController.openIdle(): Job =
     scope.launch {
         idle = loadIdle()
         open()
         refresh()
     }
-}
 
 /**
  * 空闲卡片接着的那段对话:用户在 App 里所在的那个,没有记录时接着最近那个(见 [CapsuleIdle]);一个都没有时开新对话。
@@ -101,7 +102,7 @@ internal fun CapsuleController.loadPast(id: String) {
 
 /** 那次运行操作过的 App 和网站;记录已清掉或读不了时为空(当作纯聊天)。在后台线程调。 */
 internal fun CapsuleController.placesIn(runId: String): List<String> = runCatching {
-    CapsuleThreads.places(runStore.events(runId).filterIsInstance<RunEvent.Activity>()) { ConfirmationNotifier.appLabel(context, it) }
+    CapsuleThreads.places(runRecords.events(runId).filterIsInstance<RunEvent.Activity>()) { ConfirmationNotifier.appLabel(context, it) }
 }.getOrDefault(emptyList())
 
 /** 滚到了顶:往前多排 [CapsuleThreads.PAGE] 轮(先读出它们操作过的 App)。 */
@@ -145,10 +146,21 @@ internal fun CapsuleController.wake() {
 internal fun CapsuleController.fade() {
     fadeJob?.cancel()
     val v = view ?: return
-    val idleFor = System.currentTimeMillis() - lastActive
+    val idleFor = if (lastActive == 0L) CapsuleFade.IDLE_MS else (System.currentTimeMillis() - lastActive).coerceAtLeast(0L)
+    val wantHidden = CapsuleEdge.hidden(last?.hideAtEdge == true, v.kind, v.pill, v.needCount,
+        expanded || arcOpen || capturing, dragging, talk.active, note != null, idleFor)
+    // 收起:先让一颗放一遍收起动效([OverlayMotion] 的 open=false),播完由 [finishTuck] 挪窗口、下一帧换半圆;
+    // 收起过程中又醒了(点它、拖它、来了新事项)就把动效放回去
+    if (tucking && !wantHidden) tucking = false
+    if (tuckPending && !wantHidden) {
+        // 刚好在换半圆之前那一帧醒了:窗口挪回停靠位,不换半圆
+        tuckJob?.cancel()
+        tuckPending = false
+        place()
+    }
     val before = edgeHidden
-    edgeHidden = CapsuleEdge.hidden(last?.hideAtEdge == true, v.kind, v.pill, v.needCount,
-        expanded || capturing, dragging, talk.active, note != null, idleFor)
+    if (!wantHidden && edgeHidden) edgeHidden = false
+    if (wantHidden && !edgeHidden && !tucking && !tuckPending) tucking = true
     alpha = if (expanded || dragging) 1f else CapsuleFade.alpha(v.kind, v.needCount, v.pill, idleFor, last?.opacity?.alpha ?: CapsuleIdleOpacity.DEFAULT.alpha)
     if (before != edgeHidden) {
         applyDrag()
@@ -158,6 +170,40 @@ internal fun CapsuleController.fade() {
         delay(CapsuleFade.IDLE_MS - idleFor)
         fade()
     }
+}
+
+/**
+ * 收起动效播完:一颗已经淡到看不见了。先把窗口挪到屏幕外(这一帧画面上什么都没有),
+ * **下一帧**才换成半圆([commitTuck]):半圆一出来就在实边上,不会先在停靠位闪一下。
+ * 窗口尺寸不变(半圆和一颗共用一块窗口,见 [CapsuleEdge.tuckedOffset])。
+ */
+internal fun CapsuleController.finishTuck() {
+    if (!tucking) return
+    tucking = false
+    tuckPending = true
+    place()
+    tuckJob?.cancel()
+    // 浮层收不到下一帧时也要换过去:不能一直停在"一颗已经淡没了、半圆还没出来"
+    tuckJob = scope.launch {
+        delay(CapsuleController.TUCK_COMMIT_MS)
+        commitTuck()
+    }
+    Choreographer.getInstance().postFrameCallback { commitTuck() }
+}
+
+/** [finishTuck] 之后的那一帧:窗口已经在屏幕外了,换成贴边半圆。 */
+internal fun CapsuleController.commitTuck() {
+    if (!tuckPending) return
+    tuckJob?.cancel()
+    if (dragging || view == null) {
+        tuckPending = false
+        place()
+        return
+    }
+    tuckPending = false
+    edgeHidden = true
+    applyDrag()
+    place()
 }
 
 /** 只给展开的那件事收画面;换了一件或收起就停。 */

@@ -28,7 +28,7 @@ class CallTypeRulesUiTest {
                     CallReceivePage(CallConfig(incomingScope = IncomingScope.STRANGERS), CallRuntimeState(),
                         ready = true, missing = emptyList(), controlsEnabled = true, canStartStandby = false, standbyNeedsSetup = false,
                         onSetup = {}, onToggle = {}, onRules = { opened += "scope" }, onBypass = { opened += "bypass" }, onProfile = null,
-                        onPause = {}, onResume = {}, onInstructions = {}, onStartStandby = {})
+                        onResume = {}, onInstructions = {}, onStartStandby = {})
                 }
             }
         }
@@ -38,7 +38,7 @@ class CallTypeRulesUiTest {
     }
 
     @Test fun chooseTwoTypesAndKeepTheExistingNumberList() {
-        val original = CallConfig(allowedIncomingNumbers = setOf("13800138000"))
+        val original = CallConfig(incomingScope = IncomingScope.LIST, allowedIncomingNumbers = setOf("13800138000"))
         var saved: CallConfig? = null
         compose.setContent {
             MikaTheme(dark = false) {

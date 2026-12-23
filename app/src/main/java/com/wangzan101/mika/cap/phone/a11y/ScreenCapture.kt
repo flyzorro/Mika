@@ -62,11 +62,7 @@ internal class ScreenCapture(private val screen: AndroidScreen) {
     // 不进编号登记表:模型手里最新的 ref 仍然有效
     suspend fun peek(): ScreenSnapshot = capture(register = false)
 
-    /** Device-local SMS verification needs the exact IDs, including IDs on labelled buttons. */
-    internal suspend fun smsSnapshot(register: Boolean): ScreenSnapshot =
-        capture(register, fullResourceIds = true)
-
-    internal suspend fun capture(register: Boolean, fullResourceIds: Boolean = false): ScreenSnapshot = withContext(Dispatchers.IO) {
+    internal suspend fun capture(register: Boolean): ScreenSnapshot = withContext(Dispatchers.IO) {
         if (!screen.hasDisplay) return@withContext ScreenSnapshot(snapshotId(), null, emptyList(), screen.screenWidth, screen.screenHeight, hasWindow = false)
         // 上一个动作过了一会儿才开到用户主屏上的:先挪回来再读(只在模型要读的这一屏上做,不在判效果的那一眼里做)
         val late = if (register) screen.spill.lateSpill() else null
@@ -75,11 +71,16 @@ internal class ScreenCapture(private val screen: AndroidScreen) {
         val foreground = if (r.topPackage == null) foregroundTaskPackage() else null
         val snap = NodeSnapshot(snapshotId(), r.entries)
         if (register) screen.ids.put(snap)
+        val pendingReadback = screen.a11y.editorState.hasPendingReadback
         ScreenSnapshot(
             snapshotId = snap.id,
             packageName = r.topPackage,
             elements = r.entries.map { entry ->
-                if (fullResourceIds) entry.element.copy(resourceId = entry.locator.resourceId) else entry.element
+                val field = entry.element
+                // 单步输入后的内联读屏(register=true)和效果判定都会复用这一次快照;一次性读回标记只在提交后置位一次。
+                if (!pendingReadback || !field.focused || field.secret) return@map field
+                val actual = screen.inputEditor(entry.node)?.readAfterCommit() ?: return@map field
+                applyCommitReadback(field, actual)
             },
             width = screen.screenWidth,
             height = screen.screenHeight,
@@ -190,13 +191,14 @@ internal class ScreenCapture(private val screen: AndroidScreen) {
         if (!screen.hasDisplay) return@withContext ScreenDiagnosis.classify(
             ScreenFacts(currentApp = null, hasWindow = false, readableElements = 0, changing = false, blackFrames = emptyList(), texts = emptyList(), passwordField = false),
         )
+        val clock = screen.eventClock()
         // 先看界面会不会安静下来:一直有变化就是还在加载
-        val quiet = screen.withEventClock { clock -> clock.awaitQuiet(AndroidScreen.QUIET_MS, AndroidScreen.CHECK_CAP_MS) }
+        val quiet = clock.awaitQuiet(AndroidScreen.QUIET_MS, AndroidScreen.CHECK_CAP_MS)
         // 安静时看两次;持续全黑只报画面不可用,不把黑像素当成防截屏的证据
         val black = mutableListOf<Boolean>()
         screen.frameBlack()?.let(black::add)
         if (quiet) {
-            screen.withEventClock { clock -> clock.awaitQuiet(AndroidScreen.SECOND_LOOK_QUIET_MS, AndroidScreen.SECOND_LOOK_CAP_MS) }
+            clock.awaitQuiet(AndroidScreen.SECOND_LOOK_QUIET_MS, AndroidScreen.SECOND_LOOK_CAP_MS, fromNow = true)
             screen.frameBlack()?.let(black::add)
         }
         val r = read()
@@ -217,7 +219,7 @@ internal class ScreenCapture(private val screen: AndroidScreen) {
 
     suspend fun waitStable(timeoutMs: Long): Boolean = withContext(Dispatchers.IO) {
         if (!screen.hasDisplay) return@withContext true
-        screen.withEventClock { clock -> clock.awaitQuiet(AndroidScreen.QUIET_MS, timeoutMs) }
+        screen.eventClock().awaitQuiet(AndroidScreen.QUIET_MS, timeoutMs)
     }
 
     /** 这块虚拟屏的下一条界面事件(悬停一类不算);屏还没开时等满时限。 */

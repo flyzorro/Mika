@@ -10,6 +10,8 @@ class VoiceAccountManager(
     private val catalog: VoiceCatalogStore,
     private val owned: VoiceCredentialStore,
 ) {
+    internal val catalogState get() = catalog.state
+
     /**
      * Validates and stores a service's account reference. Changing the account identity (including rotating a
      * voice-owned secret) invalidates verification for every model under that service. The existing chat flow
@@ -39,6 +41,23 @@ class VoiceAccountManager(
         return catalog.state.value.services.first { it.id == service.id }
     }
 
+    /**
+     * 删除自有语音服务：先提交目录快照，再删除独立保管的凭据。
+     * 系统/本机服务和聊天服务商账号不属于此入口，拒绝时目录与凭据都保持原样。
+     */
+    @Synchronized
+    fun deleteVoiceService(serviceId: String): Boolean {
+        val service = catalog.state.value.services.firstOrNull { it.id == serviceId } ?: return false
+        val secretId = when (val account = service.account) {
+            is VoiceAccount.ExistingProvider -> return false
+            is VoiceAccount.VoiceOwned -> account.secretId
+            VoiceAccount.None -> null
+        }
+        if (!catalog.deleteServices(setOf(serviceId))) return false
+        if (secretId != null) runCatching { owned.delete(secretId) }
+        return true
+    }
+
     /** Every capability reference held by voice models under a chat provider; used to preview a provider deletion. */
     fun providerVoiceUsage(providerId: String): List<VoiceModelRef> {
         val snapshot = catalog.state.value
@@ -59,7 +78,7 @@ class VoiceAccountManager(
      * verifications) in a single catalog snapshot. Returns the deleted references for confirmation display.
      */
     @Synchronized
-    fun deleteProviderWithVoiceUsage(providerId: String): List<VoiceModelRef> {
+    fun deleteProviderWithVoiceUsage(providerId: String, configExists: (String) -> Boolean = { true }): List<VoiceModelRef> {
         val snapshot = catalog.state.value
         val serviceIds = snapshot.services
             .filter { (it.account as? VoiceAccount.ExistingProvider)?.providerId == providerId }
@@ -71,7 +90,7 @@ class VoiceAccountManager(
                 if (model.realtime != null) add(VoiceModelRef(model.serviceId, model.id, VoiceCapability.REALTIME))
             }
         }
-        catalog.deleteServices(serviceIds)
+        catalog.reconcileProviderModels(serviceIds, configExists)
         return refs
     }
 }

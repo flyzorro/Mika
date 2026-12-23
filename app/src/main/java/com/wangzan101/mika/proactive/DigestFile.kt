@@ -1,16 +1,14 @@
 package com.wangzan101.mika.proactive
 
 import com.wangzan101.mika.core.proactive.DigestData
+import com.wangzan101.mika.core.workspace.AtomicFiles
 import com.wangzan101.mika.settings.KeyCipher
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 /**
- * 当日消息归纳攒下的句子(见 [com.wangzan101.mika.core.proactive.DigestPool])整份加密成 `proactive/digest.bin`
- * (AES-GCM,正式用 `KeystoreKeyCipher("mika-proactive-digest")`)。句子是模型照着通知写的,说的是别人发来的事:
+ * 当日消息归纳攒下的句子(见 [com.wangzan101.mika.core.proactive.DigestPool])整份存成 `proactive/digest.bin`
+ * (明文,正式用 `PlainData.codec("mika-proactive-digest")`,随系统备份换机带走)。句子是模型照着通知写的,说的是别人发来的事:
  * 和通知日志一样,确实坏了的文件直接删掉,不改名另存;这会儿读不了的(密钥库忙、取钥出错)照常抛出,文件不动——
  * 哪些算坏见 [StoreCodec]。
  */
@@ -33,8 +31,7 @@ class DigestFile(dir: File, private val cipher: KeyCipher) : DigestStore {
     override fun save(data: DigestData) {
         poolDir.mkdirs()
         val bytes = cipher.encrypt(StoreCodec.write(DigestData.serializer(), data, VERSION))
-        FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }
-        Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        AtomicFiles.write(file, bytes, durable = true, temp = tmp)
     }
 
     @Synchronized

@@ -1,9 +1,13 @@
 package com.wangzan101.mika.cap.sandbox
 
+import com.wangzan101.mika.cap.OutputCollector
+import com.wangzan101.mika.core.cap.sandbox.SANDBOX_WORKSPACE_MAX_BYTES
 import com.wangzan101.mika.core.net.LocalHosts
 import com.wangzan101.mika.core.workspace.SandboxPaths
 import java.io.File
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Locale
@@ -15,7 +19,6 @@ internal class ProcOutcome(val exitCode: Int, val output: ByteArray, val dropped
 /** 拼启动器 + PRoot 的命令行与环境变量。 */
 object ProcRunner {
     const val OUTPUT_LIMIT = 1 shl 20
-    const val READ_CHUNK = 64 * 1024
     const val PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     /** 走代理时本机、局域网地址照旧直连(和 Mika 自己的连接同一套,见 [LocalHosts])。 */
     const val NO_PROXY = LocalHosts.NO_PROXY
@@ -29,20 +32,26 @@ object ProcRunner {
         "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
     )
 
+    /** 用户、配置能加进沙箱环境的名字:格式合法,且不是 Mika 自己填的那些。 */
+    fun isAllowedEnvName(name: String): Boolean = ENV_NAME.matches(name) && name !in RESERVED_ENV
+
     /**
      * [cwd]:`/workspace` 下的相对路径,空串为 `/workspace`;[standIns]:`files/sandbox/proc/` 里的替身文件名,
      * 各自绑到 /proc/<名字>。/dev 只绑 [ProotDevices] 列出的设备(不绑整个 /dev,见那里的说明)。
      * [timeoutSec] 为 0 时不限时;[pty] 为 true 时给命令一块伪终端(用户终端用);
      * [ptySizePath] 是运行中可改窗口大小的小文件(内容“列 行”,mikarun 每 200ms 读一次)。
+     * [maxFileMb] 是命令能写的单个文件上限(RLIMIT_FSIZE),跟设置里的工作区上限一致。
      */
     fun argv(
         dirs: SandboxDirs, workspace: File, cwd: String, timeoutSec: Int, network: Boolean, standIns: List<String>, command: List<String>,
         devices: List<String> = ProotDevices.bindArgs(),
         pty: Boolean = false, ptyCols: Int = 80, ptyRows: Int = 24, ptySizePath: File? = null,
+        maxFileMb: Long = SANDBOX_WORKSPACE_MAX_BYTES shr 20,
     ): List<String> = buildList {
         add(dirs.lib("libmikarun.so").path)
         if (timeoutSec > 0) addAll(listOf("--timeout", timeoutSec.toString()))
         addAll(listOf("--net", if (network) "on" else "off"))
+        addAll(listOf("--max-file-mb", maxFileMb.toString()))
         if (pty) addAll(listOf("--pty", "--pty-cols", ptyCols.toString(), "--pty-rows", ptyRows.toString()))
         if (pty && ptySizePath != null) addAll(listOf("--pty-size", ptySizePath.path))
         add("--")
@@ -51,6 +60,8 @@ object ProcRunner {
         addAll(devices)
         addAll(listOf("-b", "/proc", "-b", "/sys"))
         for (s in standIns) addAll(listOf("-b", "${File(dirs.procStandIns, s).path}:/proc/$s"))
+        // 家目录在根文件系统之外([SandboxDirs.ensureHome]);还没搬成时不绑,照旧用根文件系统里的 /root
+        if (Files.isDirectory(dirs.home.toPath(), LinkOption.NOFOLLOW_LINKS)) addAll(listOf("-b", "${dirs.home.path}:${SandboxPaths.HOME}"))
         addAll(
             listOf(
                 "-b", "${workspace.path}:${SandboxPaths.WORKSPACE}",
@@ -73,7 +84,7 @@ object ProcRunner {
     ): Map<String, String> = buildMap {
         put("PROOT_LOADER", dirs.lib("libproot_loader.so").path)
         put("PROOT_TMP_DIR", dirs.tmp.path)
-        put("HOME", "/root")
+        put("HOME", SandboxPaths.HOME)
         put("PATH", PATH)
         put("LANG", "C.UTF-8")
         put("TMPDIR", "/tmp")
@@ -98,7 +109,7 @@ object ProcRunner {
         }
         // 解析出的显式环境只追加在 allowlist 之上,不覆盖任何基础项;秘密值不进 argv,也不写日志。
         extra.forEach { (name, value) ->
-            require(ENV_NAME.matches(name) && name !in RESERVED_ENV) { "Invalid environment variable name" }
+            require(isAllowedEnvName(name)) { "Invalid environment variable name" }
             require(!value.contains('\u0000')) { "Environment values cannot contain NUL" }
             put(name, value)
         }
@@ -125,25 +136,4 @@ object ProcRunner {
     /** 读到流结束,结果见 [OutputCollector]。 */
     internal fun collect(input: InputStream, limit: Int = OUTPUT_LIMIT): Pair<ByteArray, Long> =
         OutputCollector(limit).apply { drain(input) }.snapshot()
-}
-
-/** 读到流结束;最多留 [limit] 字节,多的读掉丢弃并计数(不读完命令会卡在写输出上)。读的途中也能取快照。 */
-internal class OutputCollector(private val limit: Int = ProcRunner.OUTPUT_LIMIT) {
-    private val kept = java.io.ByteArrayOutputStream(minOf(limit, ProcRunner.READ_CHUNK))
-    private var dropped = 0L
-
-    fun drain(input: InputStream) {
-        val buf = ByteArray(ProcRunner.READ_CHUNK)
-        while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            synchronized(this) {
-                val room = limit - kept.size()
-                if (room > 0) kept.write(buf, 0, minOf(n, room))
-                if (n > room) dropped += n - maxOf(room, 0)
-            }
-        }
-    }
-
-    @Synchronized fun snapshot(): Pair<ByteArray, Long> = kept.toByteArray() to dropped
 }

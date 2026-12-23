@@ -3,6 +3,7 @@
     <string name="progress_replay">Bilinen bir rota tekrarlanıyor (adım %1$d/%2$d)</string>
     <string name="progress_waiting_app">Başka bir görevin %1$s ile bitmesi bekleniyor</string>
     <plurals name="progress_batch">
+        <item quantity="one">Aynı anda %1$d adım çalışıyor</item>
         <item quantity="other">Aynı anda %1$d adım çalışıyor</item>
     </plurals>
     <string name="payment_item">Öğe: %1$s</string>
@@ -10,23 +11,14 @@
     <string name="payment_address">Adres: %1$s</string>
     <string name="state_on">Açık</string>
     <string name="state_off">Kapalı</string>
-    <string name="state_not_running">Çalışmıyor</string>
     <string name="stop_summarizing">Yapılanlar toparlanıyor…</string>
-    <string name="notifications_title">Bildirimler</string>
     <string name="channel_progress">Görev ilerlemesi</string>
-    <string name="notif_normal">Normal</string>
+    <string name="channel_computer">Bilgisayar bağlantısı</string>
     <plurals name="notif_lowered">
+        <item quantity="one">%1$d üstte açılmayacak</item>
         <item quantity="other">%1$d üstte açılmayacak</item>
     </plurals>
     <string name="state_turned_off">Kapalı</string>
-    <string name="notif_heads_up">Üstte açılır</string>
-    <string name="notif_quiet">Yalnızca gölgede</string>
-    <string name="notif_app_on">Mika bildirim gönderebilir</string>
-    <string name="notif_app_off">Mika bildirim gönderemiyor, bu yüzden ilerleme veya uyarıları göremezsiniz</string>
-    <string name="notif_attention_when">Devralmanız, onaylamanız veya yanıtlamanız gerektiğinde</string>
-    <string name="notif_result_when">Bir görev bittiğinde</string>
-    <string name="notif_progress_when">Bir görev çalışırken, her zaman gölgede</string>
-    <string name="notif_footer">Android\'de, her bildirim türünün üstte açılıp açılmayacağını veya ses çıkarıp çıkarmayacağını yalnızca siz sistem ayarlarından değiştirebilirsiniz. Ayar sayfasını açmak için yukarıdaki herhangi bir öğeye dokunun. Yol: Ayarlar › Uygulamalar › Mika › Bildirimler</string>
     <string name="channel_result">Görev sonuçları</string>
     <string name="heads_up_action">Aç</string>
     <string name="heads_up_title">\“%1$s\” bildirimleri üstte açılmayacak</string>

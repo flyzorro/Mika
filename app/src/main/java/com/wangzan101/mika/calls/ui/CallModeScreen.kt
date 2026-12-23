@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Slider
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.OutlinedTextField
+import com.wangzan101.mika.ui.components.MikaTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -30,6 +30,7 @@ import com.wangzan101.mika.ui.components.GroupCard
 import com.wangzan101.mika.ui.components.GroupLabel
 import com.wangzan101.mika.ui.components.ListRow
 import com.wangzan101.mika.ui.components.MikaSwitch
+import com.wangzan101.mika.ui.components.PageIntro
 import com.wangzan101.mika.ui.components.PillTone
 import com.wangzan101.mika.ui.components.RadioRow
 import com.wangzan101.mika.ui.components.RowChevron
@@ -46,17 +47,38 @@ import com.wangzan101.mika.voice.model.VoiceCatalogSnapshot
 import com.wangzan101.mika.voice.model.VoiceModelEnvironment
 import com.wangzan101.mika.voice.model.VoiceSelections
 import com.wangzan101.mika.voice.model.VoiceVoices
+import com.wangzan101.mika.voice.model.VoiceCapability
+import com.wangzan101.mika.voice.model.VoiceModelRef
+import com.wangzan101.mika.voice.ondevice.OnDeviceCatalog
+import com.wangzan101.mika.voice.ui.VoiceOption
+import com.wangzan101.mika.voice.ui.voiceOptions
+import com.wangzan101.mika.settings.Provider
+import com.wangzan101.mika.settings.ProviderStore
+import com.wangzan101.mika.settings.fallbackChain
+import com.wangzan101.mika.settings.ui.models.ModelsCopy
+import com.wangzan101.mika.core.model.ModelRole
 import java.util.Locale
 import kotlin.math.roundToInt
 import com.wangzan101.mika.settings.ui.models.Page
 import com.wangzan101.mika.settings.ui.models.use
 import com.wangzan101.mika.voice.ui.nameOf
 
-/** True when a call could not hear with this listen choice: device recognition only hears the microphone. */
+/**
+ * True when a call could not hear with this listen choice: device recognition only hears the microphone, and
+ * offline voice packs are too slow for a call (calls use cloud speech-to-text only).
+ */
 internal fun VoiceSelections.listenUnusableForCalls(): Boolean = when (val s = stt) {
-    is SttSelection.Model -> s.ref == SttSelectionController.SYSTEM_STT_REF
+    is SttSelection.Model -> !s.ref.usableForCalls()
     else -> true
 }
+
+/** A listen model a call can use: not the phone's own recognition, and an offline voice pack only when [OnDeviceCatalog.callCapable]. */
+internal fun VoiceModelRef.usableForCalls(): Boolean =
+    this != SttSelectionController.SYSTEM_STT_REF && (!OnDeviceCatalog.isOnDevice(this) || OnDeviceCatalog.callCapable(this))
+
+/** The listen choices a call picker offers: cloud speech-to-text, plus offline packs that can keep up with a call. */
+internal fun callListenOptions(snapshot: VoiceCatalogSnapshot, providers: List<Provider>): List<VoiceOption> =
+    voiceOptions(VoiceCapability.STT, snapshot, providers, snapshot.selections.callStt).filter { it.ref.usableForCalls() }
 
 /** One line for the hub row and the phone page: which engine calls use. */
 @Composable
@@ -68,10 +90,48 @@ internal fun callModeLine(snapshot: VoiceCatalogSnapshot, engine: CallEngine): S
     )
 }
 
-/** 「想」那一行的提示:选了轻模型时说明没配轻模型会用主模型([deskModel] 就是这样退的);选主模型不用提示。 */
+/** 「想」那一行的提示:选了轻模型时说明没配轻模型会用主模型([deskModel] 就是这样退的);选主模型或自定模型不用提示。 */
 internal fun thinkFallbackHint(think: ThinkModel): Int? = when (think) {
     ThinkModel.Light -> R.string.call_mode_think_light_note
-    ThinkModel.Main -> null
+    ThinkModel.Main, ThinkModel.Own -> null
+}
+
+@Composable
+internal fun callThinkSummary(
+    store: ProviderStore,
+    configs: List<com.wangzan101.mika.settings.ProviderConfig>,
+    roles: com.wangzan101.mika.settings.RoleChoices,
+    s: VoiceSelections,
+): Pair<String, String?> {
+    val label = when (s.think) {
+        ThinkModel.Own -> {
+            val cfg = s.thinkOwnConfigId?.let { id -> configs.firstOrNull { it.id == id } }
+            if (cfg != null) {
+                val pName = store.provider(cfg.providerId)?.let { ModelsCopy.providerName(it) }
+                if (!pName.isNullOrBlank()) "$pName · ${cfg.model}" else cfg.model
+            } else {
+                stringResource(R.string.voice_hub_none)
+            }
+        }
+        ThinkModel.Main -> stringResource(R.string.call_mode_think_main)
+        ThinkModel.Light -> stringResource(R.string.call_mode_think_light)
+    }
+    val backupCount = when (s.think) {
+        ThinkModel.Own -> s.thinkOwnFallbacks.count { id -> id != s.thinkOwnConfigId && configs.any { it.id == id } }
+        ThinkModel.Main -> store.fallbackChain(ModelRole.Main).size
+        ThinkModel.Light -> {
+            val lightCount = store.fallbackChain(ModelRole.Light).size
+            if (roles.resolve(ModelRole.Light) != null) lightCount
+            else store.fallbackChain(ModelRole.Main).size
+        }
+    }
+    val subtitle = if (s.thinkUseFallbackChain && backupCount > 0) {
+        "$label · ${stringResource(R.string.call_think_backups_badge, backupCount)}"
+    } else {
+        label
+    }
+    val detail = thinkFallbackHint(s.think)?.let { stringResource(it) }
+    return subtitle to detail
 }
 
 internal fun silenceSeconds(ms: Int): String = String.format(Locale.getDefault(), "%.1f", ms / 1000f)
@@ -81,28 +141,37 @@ internal fun silenceSeconds(ms: Int): String = String.format(Locale.getDefault()
  * Applies to in-app voice calls, and to phone calls unless they have their own setting.
  */
 @Composable
-fun CallModeScreen(onBack: () -> Unit, onOpenStt: () -> Unit, onOpenTts: () -> Unit, onOpenRealtime: () -> Unit) {
+fun CallModeScreen(
+    onBack: () -> Unit,
+    onOpenStt: () -> Unit,
+    onOpenThink: () -> Unit = {},
+    onOpenTts: () -> Unit,
+    onOpenRealtime: () -> Unit,
+) {
     val context = LocalContext.current
     val voiceModels = remember { VoiceModelEnvironment.get(context) }
     val catalog = voiceModels.catalog
     val snapshot by catalog.state.collectAsState()
     val voice by remember { VoiceSettings.get(context) }.state.collectAsState()
+    val store = remember { ProviderStore.get(context) }
+    val configs by store.configs.collectAsState()
+    val roles by store.roles.collectAsState()
     val s = snapshot.selections
     val engine = s.resolvedEngine
     val c = MikaTheme.colors
     Page(stringResource(R.string.voice_hub_call_mode), onBack) {
-        Text(stringResource(R.string.call_mode_lead), Modifier.padding(top = 4.dp, bottom = 12.dp), style = MikaType.Body, color = c.ink2)
+        PageIntro(stringResource(R.string.call_mode_lead))
         GroupCard {
             RadioRow(
                 stringResource(R.string.call_mode_standard), engine == CallEngine.Standard,
                 onClick = { catalog.setCallStyle(engine = CallEngine.Standard) },
-                subtitle = stringResource(R.string.call_mode_standard_sub), first = true,
+                note = stringResource(R.string.call_mode_standard_sub), first = true,
                 modifier = Modifier.testTag("call-mode-standard"),
             ) { StatusPill(stringResource(R.string.call_mode_recommended), PillTone.Ok) }
             RadioRow(
                 stringResource(R.string.call_mode_realtime), engine == CallEngine.Realtime,
                 onClick = { catalog.setCallStyle(engine = CallEngine.Realtime) },
-                subtitle = stringResource(R.string.call_mode_realtime_sub),
+                note = stringResource(R.string.call_mode_realtime_sub),
                 modifier = Modifier.testTag("call-mode-realtime"),
             )
         }
@@ -117,17 +186,21 @@ fun CallModeScreen(onBack: () -> Unit, onOpenStt: () -> Unit, onOpenTts: () -> U
                     detail = if (listenBad) stringResource(R.string.call_mode_listen_device) else null, detailColor = c.warn,
                     modifier = Modifier.testTag("call-mode-listen"),
                 ) { RowChevron() }
+                val thinkSummary = callThinkSummary(store, configs, roles, s)
+                val thinkReady = remember(s, configs, roles) {
+                    com.wangzan101.mika.frontdesk.resolveDeskModelList(store, s).isNotEmpty()
+                }
                 ListRow(
-                    MikaIcons.Spark, stringResource(R.string.call_mode_think),
-                    stringResource(R.string.call_mode_think_note),
-                    detail = thinkFallbackHint(s.think)?.let { stringResource(it) },
-                ) {}
-                SegmentedControl(
-                    listOf(stringResource(R.string.call_mode_think_light), stringResource(R.string.call_mode_think_main)),
-                    if (s.think == ThinkModel.Light) 0 else 1,
-                    { catalog.setCallStyle(think = if (it == 0) ThinkModel.Light else ThinkModel.Main) },
-                    Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp), tags = listOf("call-think-light", "call-think-main"),
-                )
+                    MikaIcons.Spark,
+                    stringResource(R.string.call_mode_think),
+                    subtitle = thinkSummary.first,
+                    detail = thinkSummary.second,
+                    onClick = onOpenThink,
+                    modifier = Modifier.testTag("call-mode-think"),
+                ) {
+                    if (!thinkReady) StatusPill(stringResource(R.string.voice_hub_setup), PillTone.Warn)
+                    RowChevron()
+                }
                 val speakName = snapshot.nameOf(s.tts) ?: stringResource(R.string.voice_hub_none)
                 ListRow(
                     MikaIcons.Sound, stringResource(R.string.call_mode_speak),
@@ -153,13 +226,13 @@ fun CallModeScreen(onBack: () -> Unit, onOpenStt: () -> Unit, onOpenTts: () -> U
                         modifier = Modifier.testTag("call-silence"),
                     )
                 }
-                ListRow(null, stringResource(R.string.call_mode_barge), stringResource(R.string.call_mode_barge_sub)) {
+                ListRow(null, stringResource(R.string.call_mode_barge), note = stringResource(R.string.call_mode_barge_sub)) {
                     MikaSwitch(s.bargeIn, { catalog.setCallStyle(bargeIn = it) }, Modifier.testTag("call-barge-in"))
                 }
             }
         } else {
             GroupLabel(stringResource(R.string.call_mode_realtime_model))
-            GroupCard {
+            GroupCard(note = stringResource(R.string.call_mode_realtime_note)) {
                 val name = snapshot.nameOf(s.realtime)
                 ListRow(MikaIcons.Handset, stringResource(R.string.call_mode_realtime_model), name ?: stringResource(R.string.voice_hub_none),
                     first = true, onClick = onOpenRealtime, modifier = Modifier.testTag("call-mode-realtime-model")) {
@@ -167,7 +240,6 @@ fun CallModeScreen(onBack: () -> Unit, onOpenStt: () -> Unit, onOpenTts: () -> U
                     RowChevron()
                 }
             }
-            FooterNote(stringResource(R.string.call_mode_realtime_note), Modifier.padding(top = 6.dp))
         }
         IdleHangup(s.idleMinutes) { catalog.setCallStyle(idleMinutes = it) }
     }
@@ -196,7 +268,7 @@ private fun IdleHangup(minutes: Int, onChange: (Int) -> Unit) {
     val choice = idleChoiceOf(minutes)
     var editing by rememberSaveable { mutableStateOf(false) }
     GroupLabel(stringResource(R.string.call_mode_idle))
-    GroupCard {
+    GroupCard(note = stringResource(R.string.call_mode_idle_note)) {
         VoiceSelections.IDLE_PRESETS.forEachIndexed { i, preset ->
             RadioRow(
                 stringResource(R.string.call_mode_idle_minutes, preset), choice == IdleChoice.Preset(preset),
@@ -214,7 +286,6 @@ private fun IdleHangup(minutes: Int, onChange: (Int) -> Unit) {
             onClick = { onChange(VoiceSelections.NEVER_IDLE) }, modifier = Modifier.testTag("call-idle-never"),
         )
     }
-    FooterNote(stringResource(R.string.call_mode_idle_note), Modifier.padding(top = 6.dp))
     if (editing) {
         CustomIdleDialog(
             initial = (choice as? IdleChoice.Custom)?.minutes ?: (choice as? IdleChoice.Preset)?.minutes ?: VoiceSelections.DEFAULT_IDLE_MINUTES,
@@ -232,7 +303,7 @@ private fun CustomIdleDialog(initial: Int, onDismiss: () -> Unit, onSave: (Int) 
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.call_mode_idle_dialog_title)) },
         text = {
-            OutlinedTextField(
+            MikaTextField(
                 text, { text = it.filter(Char::isDigit).take(3) },
                 modifier = Modifier.fillMaxWidth().testTag("call-idle-custom-input"),
                 singleLine = true,

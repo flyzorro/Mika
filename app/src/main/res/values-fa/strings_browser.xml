@@ -28,11 +28,11 @@
     <string name="browser_downloads">دانلودها</string>
     <string name="browser_download_started">در حال دانلود %1$s</string>
     <string name="browser_download_failed_start">دانلود این فایل ممکن نیست</string>
+    <string name="browser_download_too_large">این فایل برای دانلود بیش از حد بزرگ است</string>
     <string name="browser_download_empty">هنوز دانلودی وجود ندارد</string>
     <string name="browser_download_running">در حال دانلود…</string>
     <string name="browser_download_done">دانلود شد</string>
     <string name="browser_download_failed">دانلود ناموفق بود</string>
-    <string name="browser_download_open">باز کردن</string>
     <string name="browser_download_cancel">لغو دانلود</string>
     <string name="browser_download_delete">حذف</string>
     <string name="browser_download_delete_q">این دانلود حذف شود؟</string>
@@ -44,7 +44,6 @@
     <string name="browser_permission_location">موقعیت مکانی</string>
     <string name="browser_permission_allow">اجازه</string>
     <string name="browser_permission_block">مسدود کردن</string>
-    <string name="browser_no_download">مرورگر هنوز نمی‌تواند فایل دانلود کند.</string>
     <string name="browser_crashed">صفحه با مشکل مواجه شد و بسته شد. می‌توانید دوباره آن را باز کنید.</string>
     <string name="browser_logged_in">وارد شدید؛ میکا نیز می‌تواند از آن برای کارها استفاده کند.</string>
     <string name="browser_desktop">رایانه</string>
@@ -134,4 +133,10 @@
     <string name="browser_ask_web">وب</string>
     <string name="browser_ask_app">برنامه</string>
     <string name="browser_ask_handling">صفحه در اختیار شماست. پس از پایان روی «تمام شد» بزنید.</string>
+    <string name="browser_app_link_ask_named">در %1$s باز شود؟</string>
+    <string name="browser_app_link_ask_any">در برنامه دیگری باز شود؟</string>
+    <string name="browser_app_link_body">این صفحه می‌خواهد برنامه‌ای را باز کند.</string>
+    <string name="browser_app_link_store_body">برنامه‌ای که این صفحه می‌خواهد باز کند نصب نیست. فروشگاه برنامه باز شود؟</string>
+    <string name="browser_app_link_open">باز کردن</string>
+    <string name="browser_app_link_none">هیچ برنامه‌ای در این گوشی نمی‌تواند این پیوند را باز کند.</string>
 </resources>

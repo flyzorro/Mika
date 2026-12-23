@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="voicecall_see_task_page">به اقدام شما نیاز است — صفحهٔ کار را باز کنید</string>
-    <string name="voicecall_task_paused">کار موقتاً متوقف شده</string>
     <string name="voicecall_task_running">در حال انجام</string>
     <string name="voicecall_task_done">انجام شد</string>
     <string name="voicecall_task_open">دیدن روند کار</string>
@@ -25,6 +24,7 @@
     <string name="voicecall_idle_line">هنوز هستی؟ اگر چیزی نشنوم، تماس را قطع می‌کنم.</string>
     <string name="voicecall_ended_background">برای ادامه به Mika برگردید</string>
     <string name="voicecall_error_auth">اعتبارنامهٔ صدا رد شد — تنظیمات را بررسی کنید</string>
+    <string name="voicecall_error_model_unavailable">مدل صوتی انتخاب‌شده در دسترس نیست — مدل دیگری انتخاب کنید</string>
     <string name="voicecall_error_timeout">مهلت اتصال تمام شد — دوباره تلاش کنید</string>
     <string name="voicecall_error_disconnected">اتصال قطع شد</string>
     <string name="voicecall_error_rate_limited">درخواست‌ها بیش از حد است — کمی بعد تلاش کنید</string>
@@ -63,12 +63,11 @@
     <string name="voicecall_log_end_idle">تماس پایان یافت · %1$s · سکوت طولانی</string>
     <string name="voicecall_log_silent">تماس صوتی · %1$s · چیزی گفته نشد</string>
     <string name="voicecall_log_live">در تماس</string>
-    <string name="voicecall_more">بیشتر</string>
-    <string name="voicecall_records">سابقه تماس‌ها</string>
+    <string name="voicecall_records">سابقه گفت‌وگوی صوتی</string>
     <string name="voicecall_records_hint">روی یکی بزنید تا آن را در گفتگو ببینید</string>
-    <string name="voicecall_records_empty">هنوز تماسی در این گفتگو نیست</string>
+    <string name="voicecall_records_empty">هنوز گفت‌وگوی صوتی در این گفتگو نیست</string>
     <string name="voicecall_records_silent">چیزی گفته نشد</string>
-    <string name="voicecall_settings">تنظیمات تماس</string>
+    <string name="voicecall_settings">تنظیمات گفت‌وگوی صوتی</string>
     <string name="voicecall_bar">در تماس · بازگشت به تماس</string>
     <string name="voicecall_last_call">آخرین تماس · %1$s</string>
 </resources>

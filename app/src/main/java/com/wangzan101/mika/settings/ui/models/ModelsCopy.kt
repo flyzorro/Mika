@@ -12,6 +12,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import com.wangzan101.mika.core.model.chatgpt.SignInFailure
 import com.wangzan101.mika.core.model.GroupStrategy
 import com.wangzan101.mika.core.model.ModelRole
+import com.wangzan101.mika.core.model.ListFailure
+import com.wangzan101.mika.core.model.ModelListResult
 import com.wangzan101.mika.settings.ModelOption
 import com.wangzan101.mika.settings.Provider
 import com.wangzan101.mika.settings.ProviderConfig
@@ -57,11 +59,8 @@ object ModelsCopy {
     val KIND: String get() = tr(R.string.model_kind)
     val BASE_URL: String get() = tr(R.string.models_url)
     const val API_KEY = "API Key"
-    val KEY_SAVED: String get() = tr(R.string.models_key_saved)
-    val KEY_NONE: String get() = tr(R.string.models_key_none)
     val CHANGE: String get() = tr(R.string.models_change)
     val CHANGE_KEY: String get() = tr(R.string.models_change_key)
-    val NEW_KEY_HINT: String get() = tr(R.string.models_new_key_hint)
     val SAVE: String get() = tr(R.string.save)
     val MODELS: String get() = tr(R.string.models_models)
     val MODELS_NOTE: String get() = tr(R.string.models_models_note)
@@ -82,6 +81,7 @@ object ModelsCopy {
     val GROUP_STICKY_NOTE: String get() = tr(R.string.models_group_sticky_note)
     val GROUP_MEMBERS: String get() = tr(R.string.models_group_members)
     val GROUP_NO_MEMBERS: String get() = tr(R.string.models_group_no_members)
+    val GROUP_ALL_MEMBERS_ADDED: String get() = tr(R.string.models_group_all_members_added)
     val GROUP_UP: String get() = tr(R.string.models_group_up)
     val GROUP_DOWN: String get() = tr(R.string.models_group_down)
     val GROUP_REMOVE: String get() = tr(R.string.models_group_remove)
@@ -142,7 +142,6 @@ object ModelsCopy {
     val CHATGPT_CONTINUE: String get() = tr(R.string.chatgpt_continue)
     val CHATGPT_WAITING: String get() = tr(R.string.chatgpt_waiting)
     val CHATGPT_WELCOME_TITLE: String get() = tr(R.string.chatgpt_welcome_title)
-    val CHATGPT_WELCOME_BODY: String get() = tr(R.string.chatgpt_welcome_body)
     val CHATGPT_GOT_IT: String get() = tr(R.string.chatgpt_got_it)
     val CHATGPT_ACCOUNT: String get() = tr(R.string.chatgpt_account)
     val CHATGPT_SIGNED_IN: String get() = tr(R.string.chatgpt_signed_in)
@@ -150,7 +149,6 @@ object ModelsCopy {
     val CHATGPT_SIGN_OUT: String get() = tr(R.string.chatgpt_sign_out)
     val CHATGPT_MANAGE_USAGE: String get() = tr(R.string.chatgpt_manage_usage)
     val CHATGPT_PLAN_NOTE: String get() = tr(R.string.chatgpt_plan_note)
-    val CHATGPT_SIGNED_OUT_NOTE: String get() = tr(R.string.chatgpt_signed_out_note)
     val CHATGPT_REVOKE_UNCONFIRMED: String get() = tr(R.string.chatgpt_revoke_unconfirmed)
 
     /**
@@ -171,31 +169,57 @@ object ModelsCopy {
         SignInFailure.Network -> tr(R.string.chatgpt_fail_network)
     }
 
+    /**
+     * 列模型没成的原因。[ListFailure] 自带的文字只有中文,这里按失败类型取当前界面语言的资源;地址不合法、Key 的字符、
+     * 代理的两种失败和已有的说法是同一件事,直接复用。带细节时仍是「原因(细节)」,细节(服务端或系统的原话)不翻译。
+     */
+    fun listFailure(r: ModelListResult.Failed): String {
+        val reason = when (r.reason) {
+            ListFailure.BadUrl -> tr(R.string.model_url_scheme)
+            ListFailure.Auth -> tr(R.string.model_list_fail_auth)
+            ListFailure.IllegalKey -> tr(R.string.model_key_illegal_chars)
+            ListFailure.Quota -> tr(R.string.model_list_fail_quota)
+            ListFailure.RateLimited -> tr(R.string.model_list_fail_rate_limited)
+            ListFailure.Network -> tr(R.string.model_list_fail_network)
+            ListFailure.ProxyUnreachable -> tr(R.string.net_proxy_unreachable)
+            ListFailure.ProxyAuth -> tr(R.string.net_proxy_auth_failed)
+            ListFailure.NotSupported -> tr(R.string.model_list_fail_not_supported)
+            ListFailure.Server -> tr(R.string.model_list_fail_server)
+            ListFailure.BadResponse -> tr(R.string.model_list_fail_bad_response)
+            else -> r.reason.text
+        }
+        return if (r.detail.isEmpty()) reason else "$reason(${r.detail})"
+    }
+
     // ---------- 用账号登录(xAI、OpenRouter;ChatGPT 的在上面) ----------
 
-    val SIGN_IN_GROUP: String get() = tr(R.string.signin_group)
-    val KEY_GROUP: String get() = tr(R.string.signin_key_group)
     val SIGN_IN_RUNNING: String get() = tr(R.string.signin_running)
     val SIGN_IN_USE_KEY: String get() = tr(R.string.signin_use_key)
     val SIGN_IN_BUSY: String get() = tr(R.string.signin_busy)
 
-    /** 界面上服务商的名字:授权来的 OpenRouter 加一句来历,和用户自己填 Key 的那一家分得开。 */
+    /**
+     * 界面上服务商的名字,各处都用这一个:授权来的 OpenRouter 加一句来历,和用户自己填 Key 的那一家分得开;
+     * 起了备注(见 [Provider.nickname])写成「名字(备注)」;没起备注的 Cloudflare 用账号编号的头尾区分。
+     * 括号怎么写由各语言的 provider_name_with_note 决定。
+     */
     fun providerName(p: Provider): String {
-        if (p.signIn == ProviderStore.OPENROUTER_SIGN_IN) return tr(R.string.signin_openrouter_name, p.name)
+        val base = if (p.signIn == ProviderStore.OPENROUTER_SIGN_IN) tr(R.string.signin_openrouter_name, p.name) else p.name
+        p.nickname?.let { return tr(R.string.provider_name_with_note, base, it) }
         if (p.name == "Cloudflare Workers AI" && p.baseUrl.contains("/accounts/")) {
             val acc = p.baseUrl.substringAfter("/accounts/").substringBefore("/").trim()
             if (acc.isNotEmpty() && !acc.contains("{")) {
                 val shortId = if (acc.length >= 8) "${acc.take(4)}…${acc.takeLast(4)}" else acc
-                return "${p.name} ($shortId)"
+                return tr(R.string.provider_name_with_note, base, shortId)
             }
         }
-        return p.name
+        return base
     }
     val XAI_CODE_TITLE: String get() = tr(R.string.signin_xai_code_title)
     val XAI_CODE_BODY: String get() = tr(R.string.signin_xai_code_body)
     val XAI_CODE_COPY_REOPEN: String get() = tr(R.string.signin_xai_code_copy_reopen)
     val XAI_CODE_WAITING: String get() = tr(R.string.signin_xai_code_waiting)
     val XAI_403_NOTE: String get() = tr(R.string.signin_xai_403_note)
+    val XAI_403_LINK: String get() = tr(R.string.signin_xai_403_link)
     val SET_MAIN: String get() = tr(R.string.signin_set_main)
     val SET_MAIN_NOTE: String get() = tr(R.string.signin_set_main_note)
     val SIGN_OUT_NOTE: String get() = tr(R.string.signin_sign_out_note)
@@ -295,8 +319,7 @@ object ModelsCopy {
         ModelRole.Light -> tr(R.string.role_light_hint)
     }
 
-    /** 第四个用途「语音转文字」不在 [ModelRole] 里(它不是对话模型),卡片的名字、图标、右边两行在这里。 */
-    val SPEECH_LABEL: String get() = "${tr(R.string.role_speech)} · ${tr(R.string.role_speech_what)}"
+    /** 第四个用途「语音转文字」不在 [ModelRole] 里(它不是对话模型),卡片的图标、右边两行在这里。 */
     val SPEECH_ICON: ImageVector get() = MikaIcons.Mic
 
     fun speechLine(ui: ModelSetupUi): RoleLine {
@@ -332,11 +355,14 @@ object ModelsCopy {
         return RoleLine(UNSET, tr(R.string.role_voice_what), unset = true)
     }
 
-    /** 图片模型的入口说明和图标。 */
-    val IMAGE_LABEL: String get() = "${tr(R.string.role_image)} · ${tr(R.string.role_image_what)}"
+    /** 图片模型入口的图标。 */
     val IMAGE_ICON: ImageVector get() = MikaIcons.Photo
 
-    fun imageLine(ui: ModelSetupUi): RoleLine = RoleLine(tr(R.string.role_image), tr(R.string.role_image_what), unset = true)
+    /** 图片、视频模型一行右边的值:用的模型名;没选「未设置」。 */
+    fun mediaModelValue(model: String?): String = if (model.isNullOrBlank()) UNSET else model
+
+    /** 「视频模型」:生成短视频,同样不在 [ModelRole] 里。 */
+    val VIDEO_ICON: ImageVector get() = MikaIcons.Camera
 
     fun roleIcon(role: ModelRole): ImageVector = when (role) {
         ModelRole.Main -> MikaIcons.Spark
@@ -373,10 +399,16 @@ object ModelsCopy {
     fun deleteTitle(name: String) = tr(R.string.models_delete_title, name)
 
     /** 删除前说清会影响哪些用途、哪些语音模型。 */
-    fun deleteBody(roles: List<ModelRole>, voiceModels: List<VoiceModelRef> = emptyList()) =
-        tr(R.string.models_delete_body) +
-            if (roles.isEmpty()) tr(R.string.models_delete_unused) else tr(R.string.models_delete_used, roleNames(roles)) +
-            if (voiceModels.isEmpty()) "" else tr(R.string.models_delete_voice, voiceModelNames(voiceModels))
+    fun deleteBody(roles: List<ModelRole>, voiceModels: List<VoiceModelRef> = emptyList(), usedForThink: Boolean = false) = buildString {
+        append(tr(R.string.models_delete_body))
+        if (roles.isEmpty() && !usedForThink && voiceModels.isEmpty()) append(tr(R.string.models_delete_unused))
+        if (roles.isNotEmpty()) append(tr(R.string.models_delete_used, roleNames(roles)))
+        if (usedForThink) {
+            val path = listOf(tr(R.string.voice_hub_call_mode), tr(R.string.call_mode_think), tr(R.string.call_think_source_own))
+            append("\n").append(tr(R.string.models_used_by, path.joinToString(" › ")))
+        }
+        if (voiceModels.isNotEmpty()) append("\n").append(tr(R.string.models_delete_voice, voiceModelNames(voiceModels)))
+    }
 
     private fun voiceModelNames(refs: List<VoiceModelRef>) =
         refs.map { it.modelId }.distinct().joinToString(tr(R.string.list_sep))
@@ -410,7 +442,11 @@ object ModelsCopy {
     }
 
     /** 服务商一行的说明:已连接 · N 个模型 · 哪些用途在用;刷新失败时说明。 */
-    fun providerLine(p: Provider, state: ListState?, roles: List<ModelRole>): String =
-        if (state is ListState.Failed) LIST_FAILED
-        else listOfNotNull(CONNECTED, modelCount(p), roles.takeIf { it.isNotEmpty() }?.let { tr(R.string.models_used_by, roleNames(it)) }).joinToString(" · ")
+    fun providerLine(p: Provider, ui: ModelSetupUi): String {
+        if (ui.listing[p.id] is ListState.Failed) return LIST_FAILED
+        val uses = ui.rolesOf(p).mapTo(mutableListOf(), ::roleName)
+        if (ui.usedForThink(p.id)) uses.add(tr(R.string.call_mode_think))
+        val usage = uses.takeIf { it.isNotEmpty() }?.let { tr(R.string.models_used_by, it.joinToString(tr(R.string.list_sep))) }
+        return listOfNotNull(CONNECTED, modelCount(p), usage).joinToString(" · ")
+    }
 }

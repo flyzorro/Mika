@@ -1,10 +1,11 @@
 package com.wangzan101.mika.voice.vendors
 
 import com.wangzan101.mika.core.model.ModelError
+import com.wangzan101.mika.core.model.withHeaders
 import com.wangzan101.mika.settings.ProviderStore
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -19,6 +20,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Base64
@@ -129,13 +131,27 @@ internal object VendorHttp {
     fun rfc1123(epochMs: Long): String = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
         .apply { timeZone = TimeZone.getTimeZone("GMT") }.format(epochMs)
 
+    /**
+     * Waits at most [timeoutMs] for [block]. On timeout it throws [ModelError.Network] wrapping a [SocketTimeoutException]
+     * rather than a cancellation: callers treat a cancellation as the caller stopping, so they neither report it nor fail
+     * over. A cancellation of the caller itself still propagates as one.
+     */
+    suspend fun <T : Any> within(timeoutMs: Long, what: String, block: suspend () -> T): T =
+        withTimeoutOrNull(timeoutMs) { block() } ?: throw ModelError.Network(SocketTimeoutException("$what timed out"))
+
     /** A WebSocket as a channel of text frames; the channel closes on close/failure (failure carried as the cause). */
     class Socket(val ws: WebSocket, val frames: Channel<String>)
 
-    suspend fun openSocket(url: String, http: OkHttpClient = client, timeoutMs: Long = 10_000): Socket {
+    suspend fun openSocket(
+        url: String, http: OkHttpClient = client, timeoutMs: Long = 10_000, headers: Map<String, String> = emptyMap(),
+        apiKey: String? = null, authHeader: String? = "Authorization",
+    ): Socket {
         val frames = Channel<String>(Channel.UNLIMITED)
         val opened = kotlinx.coroutines.CompletableDeferred<WebSocket>()
-        val ws = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+        val request = Request.Builder().url(url).build().withHeaders(headers, apiKey, authHeader)
+        // OkHttp skips network interceptors for WebSocket upgrades.
+        val socketClient = http.newBuilder().followRedirects(false).build()
+        val ws = socketClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) { opened.complete(webSocket) }
             override fun onMessage(webSocket: WebSocket, text: String) { frames.trySend(text) }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null); frames.close() }
@@ -147,7 +163,7 @@ internal object VendorHttp {
             }
         })
         try {
-            withTimeout(timeoutMs) { opened.await() }
+            within(timeoutMs, "socket open") { opened.await() }
         } catch (e: Throwable) {
             ws.cancel()
             throw e

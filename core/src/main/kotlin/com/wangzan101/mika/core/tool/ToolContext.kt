@@ -11,6 +11,7 @@ import com.wangzan101.mika.core.screen.vision.VisionService
 import com.wangzan101.mika.core.screen.visual.Shots
 import com.wangzan101.mika.core.capability.CapabilityKey
 import com.wangzan101.mika.core.learn.knowledge.BundledScripts
+import com.wangzan101.mika.core.model.takeWhole
 import com.wangzan101.mika.core.trigger.Scheduled
 import com.wangzan101.mika.core.trigger.TriggerDefinition
 import com.wangzan101.mika.core.trigger.ScheduleAdmin
@@ -40,7 +41,7 @@ internal class ToolConfig(
     val userScreens: com.wangzan101.mika.core.screen.user.UserScreenSource? = null,
     /** 用户的个人技能;给了(且有技能目录、用户本次说的话)才提供 skill_save。 */
     val personalSkills: com.wangzan101.mika.core.learn.skills.PersonalSkills? = null,
-    /** 改 Mika 自己设置的白名单入口;为空(用户没允许)时不提供 settings_list、settings_set。 */
+    /** 改 Mika 自己设置的白名单入口;为空时不提供 settings_list、settings_set。 */
     val selfConfig: com.wangzan101.mika.core.self.SelfConfig? = null,
     /** 存下的运行记录;给了、而这个对话之前有记过运行的轮次时提供 history_read。 */
     val runRecords: com.wangzan101.mika.core.run.record.RunRecords? = null,
@@ -48,7 +49,7 @@ internal class ToolConfig(
     val webSearch: com.wangzan101.mika.core.search.WebSearch? = null,
     /** 读 Mika 自己的状态;只对手机上、有用户的 UI 主任务给。 */
     val self: com.wangzan101.mika.core.self.SelfPort? = null,
-    /** 操作 Mika 自己的界面/文件/通知/剪贴板;用户打开「允许 Mika 操作自己的界面」时才给。 */
+    /** 操作 Mika 自己的界面/文件/通知/剪贴板;和 [self] 一样只对手机上、有用户的 UI 主任务给。 */
     val selfOperate: com.wangzan101.mika.core.self.SelfPort? = null,
     /** Save a captured PNG in this task's workspace; screen tools do not depend on the sandbox capability. */
     val saveScreenshot: (suspend (String, ByteArray) -> String)? = null,
@@ -62,6 +63,10 @@ internal class ToolConfig(
     val hintHud: com.wangzan101.mika.core.screen.user.HintHud? = null,
     /** 编译时预设的 Mac 麻将服务地址(本机 Gradle 属性 `mika.mahjongAdvisor`,不进仓库);模型没给 advisor 时用它。 */
     val mahjongAdvisor: String? = null,
+    /** 下载别人分享的技能(带 Mika 的网络代理);给了才提供 skill_import。 */
+    val skillFetch: com.wangzan101.mika.core.learn.skills.SkillFetch? = null,
+    /** 不开浏览器把一页取成文字;为空时不提供 web_fetch,只能用浏览器读页面。 */
+    val webFetch: com.wangzan101.mika.core.search.WebFetch? = null,
 )
 
 /** 一个任务里按规矩不收的记忆写入,到这么多条为止不计入连续失败;再多就照常计(见 [ToolContext.noteMemoryRefusal])。 */
@@ -105,7 +110,6 @@ internal class ToolContext(
     /** 本任务已经发过几条自身通知(每任务限 3 条)。 */
     var selfNotifies = 0
     /** 本任务已经做过几次用户浏览器动作(打开/搜索/代登录,每任务限 5 次)。 */
-    var selfBrowserOps = 0
     /** 本次调用所在的轮次(循环的「第 N 步」)。 */
     var currentStep: Int
         get() = shots.step
@@ -113,6 +117,13 @@ internal class ToolContext(
 
     /** 参考资料里给过模型的链接;不带 action 的 open_link 只能开这些(uri 与包名都要一致)。 */
     val allowedLinks = mutableSetOf<Pair<String, String?>>()
+
+    /** 参考资料里给过模型的(包名, 域名):这些域名上的 https 链接可以指定由那个 App 打开(见 [LinkPolicy.onSite])。 */
+    val linkSites = mutableSetOf<Pair<String, String>>()
+
+    /** 不带 action 的链接是否在参考资料给的范围里:逐字列出的,或给过的 App 自家站点上的网页链接。 */
+    fun linkListed(uri: String?, pkg: String?): Boolean =
+        (uri to pkg) in allowedLinks || LinkPolicy.onSite(uri, pkg, linkSites)
 
     private val saved = mutableListOf<Change>()
     val savedChanges: List<Change> get() = synchronized(saved) { saved.toList() }
@@ -143,4 +154,4 @@ internal class ToolContext(
 }
 
 /** 模型写的申报字段截短到界面原样显示得下。 */
-internal fun capField(s: String): String = s.trim().let { if (it.length <= CONFIRM_FIELD_MAX) it else it.take(CONFIRM_FIELD_MAX - 1) + "…" }
+internal fun capField(s: String): String = s.trim().let { if (it.length <= CONFIRM_FIELD_MAX) it else it.takeWhole(CONFIRM_FIELD_MAX - 1) + "…" }

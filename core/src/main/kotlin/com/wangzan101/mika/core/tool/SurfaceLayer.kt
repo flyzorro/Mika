@@ -42,7 +42,7 @@ internal interface SurfaceLayer {
     fun setVisible(ids: Set<String>)
 
     /** 等最近操作的那块屏稳定,最多 [timeoutMs];读不到状态也照常返回。 */
-    suspend fun settle(timeoutMs: Long)
+    suspend fun settle(timeoutMs: Long, stableRevision: Long?)
 
     /** 最近操作的那块屏此刻看得到的字(每个元素一条,不登记编号);读不到为空。 */
     suspend fun visibleText(): List<String>
@@ -61,4 +61,24 @@ internal interface SurfaceLayer {
 
     /** 此刻那个地方的版本(网页的手机版、电脑版);没有或读不到为 null。 */
     suspend fun mode(): String?
+}
+
+/** 一块屏都没装的任务(群里不是主人在说话、只聊天的那一轮):没有屏可看、可等,调用直接执行。 */
+internal object NoSurfaces : SurfaceLayer {
+    override val current: String get() = ""
+    override fun enter(id: String?) {}
+    override fun leave(succeeded: Boolean) {}
+    override fun surfaceOf(tool: AgentTool?): String? = null
+    override fun misaimed(tool: AgentTool, args: JsonObject, tools: ToolIndex): ToolExecution? = null
+    override fun skip() {}
+    override suspend fun around(tool: AgentTool, args: JsonObject, inlineScreen: Boolean, body: suspend (reportsEffect: Boolean) -> ToolExecution) = body(false)
+    override var captureTargets: Boolean = false
+    override fun portRecord(tool: AgentTool?, args: JsonObject) = JsonObject(emptyMap())
+    override fun setVisible(ids: Set<String>) {}
+    override suspend fun settle(timeoutMs: Long, stableRevision: Long?) {}
+    override suspend fun visibleText(): List<String> = emptyList()
+    override suspend fun waitUntil(until: Until, clock: () -> Long, interrupted: () -> Boolean) = UntilOutcome(false, UntilOutcome.TIMEOUT, 0)
+    override suspend fun imageNow(): Pair<ByteArray, Int>? = null
+    override suspend fun viewNow(): ToolDispatcher.Glance? = null
+    override suspend fun mode(): String? = null
 }

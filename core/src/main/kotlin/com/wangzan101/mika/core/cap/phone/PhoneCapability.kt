@@ -39,7 +39,6 @@ internal class PhoneCapability(
     appTempo: (String) -> AppTempo = { AppTempo.NORMAL },
     appCapped: (String) -> Boolean = { false },
     idle: IdleScroll? = null,
-    val smsLogin: com.wangzan101.mika.core.cap.phone.sms.SmsLoginPort? = null,
 ) : Capability {
     val dwell = AppDwell(pacing, appTempo, appCapped, idle)
 
@@ -68,7 +67,7 @@ internal class PhoneCapability(
         val access = screen.appAccess.current()
         return listOfNotNull(
             env.gate(Prompts.capability(PHONE)),
-            Prompts.capability(APP_ACCESS).takeIf { !access.available || access.blocked.isNotEmpty() },
+            Prompts.capability(APP_ACCESS).takeIf { access.blocked.isNotEmpty() },
         )
     }
 
@@ -112,6 +111,9 @@ internal class PhoneCapability(
 
     /** 再看一眼:此刻手机上那个 App 的界面状态。 */
     override suspend fun freshLook(ctx: ToolContext, withImage: Boolean): Look? = ctx.sessions[id]?.freshLook(withImage)
+
+    /** 打开 App 之后在后台盯晚来的开屏广告(见 [SplashAdSkipper.watch]);再打开 App 时换掉。 */
+    var splashWatch: kotlinx.coroutines.Job? = null
 
     /** 系统命令连着失败了几次;成功一次清零。 */
     var commandFailures = 0

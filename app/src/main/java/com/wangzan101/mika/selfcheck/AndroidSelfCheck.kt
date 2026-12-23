@@ -39,14 +39,17 @@ import com.wangzan101.mika.cap.web.WebHost
 import com.wangzan101.mika.cap.web.WebScreen
 import com.wangzan101.mika.cap.web.WebTabPool
 import com.wangzan101.mika.core.cap.sandbox.CommandResult
+import com.wangzan101.mika.device.MainScreen
 import com.wangzan101.mika.core.cap.sandbox.SandboxStatus
 import com.wangzan101.mika.core.selfcheck.Advice
 import com.wangzan101.mika.core.selfcheck.CheckOutcome
 import com.wangzan101.mika.core.selfcheck.CheckStatus
 import com.wangzan101.mika.core.selfcheck.DeviceFacts
 import com.wangzan101.mika.core.selfcheck.SelfCheck
+import com.wangzan101.mika.core.selfcheck.SelfCheckDiagnostics
 import com.wangzan101.mika.core.selfcheck.SelfCheckPort
 import com.wangzan101.mika.core.device.shell.BuiltinShellStatus
+import com.wangzan101.mika.core.device.shell.KeyInjection
 import com.wangzan101.mika.core.device.shell.PhoneSetupFlow
 import com.wangzan101.mika.core.screen.uistate.ActionResult
 import com.wangzan101.mika.core.screen.uistate.ScreenSnapshot
@@ -64,6 +67,10 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+/** 没有安全锁的设备即使显示了滑动锁屏,isDeviceLocked 也一直为 false。 */
+internal fun screenOffReady(screenOn: Boolean, secure: Boolean, deviceLocked: Boolean): Boolean =
+    !screenOn && (!secure || deviceLocked)
 
 /**
  * 兼容性自检的安卓实现。手机这几项走任务用的同一套:进程里共用的那条助手连接([PhoneServices.sharedShell])、
@@ -85,6 +92,8 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
     /** 开跑时主屏最上面的任务;之后每到一个节点再看一次,变了的节点记下来。 */
     private var mainBefore: Int? = null
     private val mainChanged = mutableListOf<String>()
+    /** 虚拟屏没有自己的焦点:主屏被动到时按已知限制报部分支持。 */
+    @Volatile private var focusShared = false
 
     private class Web(val host: WebHost, val pool: WebTabPool, val screen: WebScreen) {
         fun close() {
@@ -100,13 +109,15 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
         val st = status()
         val devPageMissing = DeveloperSettings.developerOptionsPageMissing(app.packageManager)
         val wirelessMissing = DeveloperSettings.wirelessDebuggingMissing(app.contentResolver)
+        val d = com.wangzan101.mika.device.DeviceProfiles.identity
         DeviceFacts(
-            Build.MANUFACTURER, Build.MODEL, Build.VERSION.RELEASE, Build.VERSION.SDK_INT, Build.SUPPORTED_ABIS.toList(),
+            d.manufacturer, d.model, d.androidRelease, d.sdk, d.abis,
             mem.totalMem, m.widthPixels, m.heightPixels,
             wirelessDebugging = !wirelessMissing,
             appVersion = BuildConfig.VERSION_NAME, appBuild = BuildConfig.GIT_HASH,
             developerOptionsPage = !devPageMissing,
             phoneControlUnavailable = PhoneSetupFlow.unavailable(devPageMissing, wirelessMissing, st.builtinShell, st.helperRestart),
+            rom = com.wangzan101.mika.device.DeviceProfiles.current.rom,
         )
     }
 
@@ -128,7 +139,7 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
     // ---------- 熄屏自检(手动诊断) ----------
 
     /**
-     * 手动诊断:主屏熄屏且锁定之后,任务用的那一套(内置助手、虚拟屏、打开系统设置、读树、截图、点按)还能不能工作。
+     * 手动诊断:主屏熄屏(设了安全锁时还要锁定)之后,任务用的那一套(内置助手、虚拟屏、打开系统设置、读树、截图、点按)还能不能工作。
      * 用真机端口,但持的是 PARTIAL 唤醒锁:不点亮主屏、不走任务解锁。监视挂上之后,主屏亮起、用户回到手机、
      * 或有任务开跑,这次自检就作废,如实报「被打断」。每段结果经 [report] 交给界面。
      */
@@ -136,25 +147,27 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
         val displays = app.getSystemService(DisplayManager::class.java)
         val power = app.getSystemService(PowerManager::class.java)
         val keyguard = app.getSystemService(KeyguardManager::class.java)
-        fun screenOff() = displays.getDisplay(Display.DEFAULT_DISPLAY)?.state == Display.STATE_OFF
-        fun lockedAndOff() = screenOff() && keyguard.isDeviceLocked
+        val mainScreen = MainScreen(app)
+        val secure = keyguard.isDeviceSecure
+        fun readyForCheck() = screenOffReady(mainScreen.on, secure, keyguard.isDeviceLocked)
         val armed = AtomicBoolean()
         val invalidated = AtomicBoolean()
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (armed.get()) invalidated.set(true)
+                // 新建虚拟屏也会发全局 SCREEN_ON。按主屏的实际状态判断,用户已返回则始终中断。
+                if (armed.get() && (intent.action == Intent.ACTION_USER_PRESENT || !readyForCheck())) invalidated.set(true)
             }
         }
         val listener = object : DisplayManager.DisplayListener {
             override fun onDisplayAdded(displayId: Int) = Unit
             override fun onDisplayRemoved(displayId: Int) = Unit
             override fun onDisplayChanged(displayId: Int) {
-                if (displayId == Display.DEFAULT_DISPLAY && armed.get() && !lockedAndOff()) invalidated.set(true)
+                if (displayId == Display.DEFAULT_DISPLAY && armed.get() && !readyForCheck()) invalidated.set(true)
             }
         }
         val lock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Mika:ScreenOffSelfCheck")
-        fun valid() = !invalidated.get() && !taskBusy() && lockedAndOff()
-        val waitStage = R.string.selfcheck_screen_off_lock
+        fun valid() = !invalidated.get() && !taskBusy() && readyForCheck()
+        val waitStage = if (secure) R.string.selfcheck_screen_off_lock else R.string.selfcheck_screen_off_no_lock
         val finalStage = R.string.selfcheck_screen_off_start
         var stage = waitStage
         var registeredReceiver = false
@@ -174,9 +187,9 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
             displays.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
             registeredListener = true
             lock.acquire(SCREEN_OFF_WAKE_LOCK_MS)
-            // 等用户按电源键熄屏并锁定;期间有任务开跑就不开始
+            // 等用户按电源键熄屏,设了安全锁还要等锁定;期间有任务开跑就不开始
             val ready = withTimeoutOrNull(SCREEN_OFF_READY_MS) {
-                while (!lockedAndOff() && !taskBusy()) delay(POLL_MS)
+                while (!readyForCheck() && !taskBusy()) delay(POLL_MS)
                 !taskBusy()
             }
             if (ready != true) {
@@ -303,10 +316,14 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
         return step(R.string.selfcheck_check_actions) {
             val window = selfCheckWindowContent(s.snapshot(), pkg)
                 ?: return@step CheckOutcome.fail("Settings window is no longer readable", Advice.ReadFailed)
+            // vivo 设置把点击交给与搜索框同名的外层容器。
+            val searchLabel = window.elements.firstOrNull {
+                it.editable && !it.secret && it.resourceId == VIVO_SEARCH_EDIT && it.name.isNotBlank()
+            }?.name
             val search = window.elements.firstOrNull { element ->
                 element.clickable && !element.editable && !element.secret &&
                     (element.resourceId?.substringAfterLast('/') in SETTINGS_SEARCH_IDS ||
-                        element.name in SETTINGS_SEARCH_LABELS)
+                        element.name in SETTINGS_SEARCH_LABELS || element.name == searchLabel)
             } ?: return@step CheckOutcome.partial("Settings search button not identified", Advice.ActionFailed)
             verifyLock()
             if (s.tapRef(search.ref, window.snapshotId) !is ActionResult.Ok) {
@@ -317,9 +334,7 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
                 val target = topPackage(sh, d.displayId)
                 target != null && systemPackage(target) &&
                     selfCheckWindowContent(s.peek(), target)?.elements.orEmpty().any { element ->
-                        element.editable && !element.secret &&
-                            (element.searchField || element.focused) &&
-                            window.elements.none { old -> old.editable && old.resourceId == element.resourceId && old.name == element.name }
+                        settingsSearchActivated(window.elements, element)
                     }
             }
             if (changed) CheckOutcome.pass("Tapping Settings search opened a search field")
@@ -337,7 +352,10 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
             AccessibilityState.EnabledNotRunning -> "enabled, not bound"
             AccessibilityState.Off -> "off"
         } + ", notifications " + (if (s.notificationsAllowed) "allowed" else "blocked") +
-            ", battery " + when (battery) { true -> "unrestricted"; false -> "restricted"; null -> "unreadable" }
+            ", battery " + when (battery) { true -> "unrestricted"; false -> "restricted"; null -> "unreadable" } +
+            // 无障碍没在运行、上次自动重启又是写系统设置失败的:带上系统给的原因
+            (phone.recovery.accessibilityRepair.last.value?.takeIf { s.accessibility != AccessibilityState.On && !it.restarted }?.error
+                ?.let { ", auto restart failed: $it" }.orEmpty())
         return when {
             s.accessibility == AccessibilityState.Off -> CheckOutcome.fail(detail, Advice.TurnOnAccessibility)
             s.accessibility == AccessibilityState.EnabledNotRunning -> CheckOutcome.fail(detail, Advice.RestartAccessibility)
@@ -349,6 +367,8 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
 
     // ---------- 3 内置助手 ----------
 
+    private var helperUid = -1
+
     private suspend fun helper(): CheckOutcome {
         val st = status().builtinShell
         // 没配过对就不去连(连的时候会提示去设置);配过对的,看门狗可能正在起它,等一会儿
@@ -359,6 +379,7 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
         shell = sh
         return withContext(Dispatchers.IO) {
             val uid = sh.identity().getOrNull(0) ?: -1
+            helperUid = uid
             val path = when {
                 uid == ROOT_UID -> "root"
                 phone.shellControl.paired -> "paired wireless debugging"
@@ -384,10 +405,15 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
         val made = withContext(NonCancellable + Dispatchers.IO) {
             runCatching { AgentDisplay(sh, m.widthPixels, m.heightPixels, m.densityDpi, app.getSystemService(DisplayManager::class.java)) }.onSuccess { display = it }
         }
-        val d = made.getOrElse { return CheckOutcome.fail("could not be created (${it.javaClass.simpleName})", Advice.DisplayFailed) }
+        val d = made.getOrElse {
+            // 助手还是 uid 0(root 起的助手降成 shell 没成,见 HelperHandoff.mustDropRoot):安卓建虚拟屏要核对「包名属于调用方 uid」,root 名下没有包,一定建不成
+            if (helperUid == ROOT_UID) return CheckOutcome.fail("could not be created: Android does not allow a root (uid 0) helper to create virtual displays", Advice.RootHelper)
+            return CheckOutcome.fail("could not be created (${it.javaClass.simpleName})", Advice.DisplayFailed)
+        }
         val flags = runCatching { app.getSystemService(DisplayManager::class.java).getDisplay(d.displayId)?.flags }.getOrNull()
         val own = flags?.let { it and ownFocusFlag() != 0 }
         val detail = "created ${d.width}x${d.height}, own focus " + when (own) { true -> "yes"; false -> "no"; null -> "unknown" }
+        focusShared = Build.VERSION.SDK_INT < DeviceFacts.OWN_FOCUS_SDK || own == false
         return when {
             Build.VERSION.SDK_INT < DeviceFacts.OWN_FOCUS_SDK -> CheckOutcome.partial("$detail (own focus needs Android 14)", Advice.FocusShared)
             own == false -> CheckOutcome.partial(detail, Advice.FocusShared)
@@ -527,11 +553,16 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
         mark("back", gone)
         sampleMain(sh, "actions")
 
-        val detail = (ok.map { "$it ok" } + bad.map { "$it failed" }).joinToString(", ")
+        // 按键(返回、删除、全选)被系统以缺注入权限拒绝时照实说原因,界面给出去开发者选项里改哪个开关(#1107)
+        val keyDenied = bad.isNotEmpty() &&
+            withContext(Dispatchers.IO) { runCatching { sh.keyInjectState() }.getOrNull() } == KeyInjection.DENIED
+        val detail = (ok.map { "$it ok" } + bad.map { "$it failed" }).joinToString(", ") +
+            if (keyDenied) "; key presses refused by Android: helper lacks INJECT_EVENTS" else ""
+        val advice = if (keyDenied) Advice.KeyInjectDenied else Advice.ActionFailed
         return when {
             bad.isEmpty() -> CheckOutcome.pass(detail)
-            bad == listOf("type Chinese") -> CheckOutcome.partial(detail, Advice.ActionFailed)
-            else -> CheckOutcome.fail(detail, Advice.ActionFailed)
+            bad == listOf("type Chinese") -> CheckOutcome.partial(detail, advice)
+            else -> CheckOutcome.fail(detail, advice)
         }
     }
 
@@ -584,8 +615,7 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
         val before = mainBefore ?: return CheckOutcome.fail("main screen was not readable at the start", Advice.Error)
         sampleMain(sh, "end")
         val who = if (withContext(Dispatchers.IO) { runCatching { sh.packageOfTask(before) }.getOrNull() } == app.packageName) "Mika" else "another app"
-        return if (mainChanged.isEmpty()) CheckOutcome.pass("top task unchanged ($who stayed on top)")
-        else CheckOutcome.fail("top task changed during: ${mainChanged.joinToString()}", Advice.MainScreenChanged)
+        return MainScreenOutcome.of(mainChanged.toList(), focusShared, who)
     }
 
     // ---------- 10 内置浏览器 ----------
@@ -631,8 +661,10 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
         when (val st = state.status.value) {
             is SandboxStatus.Unsupported -> return CheckOutcome.skipped("not supported on ${Build.SUPPORTED_ABIS.firstOrNull() ?: "this device"}", Advice.SandboxUnsupported)
             is SandboxStatus.Ready -> Unit
-            // 不为自检现装运行环境(要好几分钟)
-            else -> return CheckOutcome.partial("runtime not prepared (${st.javaClass.simpleName})", Advice.SandboxNotPrepared)
+            // 不为自检现装运行环境(要好几分钟);坏了的把记下的原因带出来
+            is SandboxStatus.Broken -> return CheckOutcome.partial("runtime broken: ${st.reason}", Advice.SandboxNotPrepared)
+            is SandboxStatus.Installing -> return CheckOutcome.partial("runtime preparing (${st.percent}%, ${st.step})", Advice.SandboxNotPrepared)
+            SandboxStatus.NotInstalled -> return CheckOutcome.partial("runtime not prepared (NotInstalled)", Advice.SandboxNotPrepared)
         }
         val box = AndroidSandbox(app, state)
         // 命令出错(比如断网过滤装不上被拒)照实记下;取消照常往外抛
@@ -647,10 +679,16 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
         val echoOk = echo.getOrNull()?.let { it.exitCode == 0 && it.output.trim() == "ok" } == true
         val py = run(listOf("python3", "-c", "print(1+1)"))
         val pyOk = py.getOrNull()?.let { it.exitCode == 0 && it.output.trim() == "2" } == true
-        fun what(r: Result<CommandResult>) = r.fold(
-            { if (it.timedOut) "timed out" else "exit ${it.exitCode}, ${it.durationMs} ms" }, { "error ${it.javaClass.simpleName}" },
+        // 失败时带上输出末尾(打码、限长):退出码 0 却没输出预期内容时,只看退出码看不出原因
+        fun what(r: Result<CommandResult>, ok: Boolean) = r.fold(
+            {
+                val head = if (it.timedOut) "timed out" else "exit ${it.exitCode}, ${it.durationMs} ms"
+                val output = if (ok) "" else SelfCheckDiagnostics.tail(it.output)?.let { o -> ", output: $o" } ?: ", no output"
+                head + output
+            },
+            { "error ${it.javaClass.simpleName}" },
         )
-        val detail = "echo ${if (echoOk) "ok" else "failed"} (${what(echo)}), python3 ${if (pyOk) "ok" else "failed"} (${what(py)})"
+        val detail = "echo ${if (echoOk) "ok" else "failed"} (${what(echo, echoOk)}), python3 ${if (pyOk) "ok" else "failed"} (${what(py, pyOk)})"
         return when {
             echoOk && pyOk -> CheckOutcome.pass(detail)
             echoOk -> CheckOutcome.partial(detail, Advice.SandboxFailed)
@@ -821,7 +859,7 @@ class AndroidSelfCheck(context: Context, private val status: () -> SystemStatus)
         const val SETTINGS_ON_MAIN = "Settings opened on the main screen"
         /** 认系统设置的搜索入口:按资源 id 的末段,或按入口名字(中英文)。 */
         val SETTINGS_SEARCH_IDS = setOf("search", "search_icon", "search_action_bar_title", "search_button")
-        val SETTINGS_SEARCH_LABELS = setOf("Search", "Search settings", "搜索", "搜索设置", "搜尋", "搜尋設定")
+        val SETTINGS_SEARCH_LABELS = setOf("Search", "Search settings", "Search Settings", "搜索", "搜索设置", "搜尋", "搜尋設定")
         /** 熄屏自检:唤醒锁上限(不点亮主屏)、等熄屏锁定的超时、各阶段的总预算。 */
         const val SCREEN_OFF_WAKE_LOCK_MS = 90_000L
         const val SCREEN_OFF_READY_MS = 45_000L
@@ -882,6 +920,16 @@ internal fun readSelfCheckWindow(
         else -> topTaskPackage != packageName
     }
     return SelfCheckWindowRead(content, missing, wrongApp)
+}
+
+private const val VIVO_SEARCH_EDIT = "vigour_search_edit"
+
+/** 有的设置首页已含搜索框。点按后要看到新框,或原有搜索框确实获得了焦点。 */
+internal fun settingsSearchActivated(before: List<UiElement>, field: UiElement): Boolean {
+    if (!field.editable || field.secret || !(field.searchField || field.focused)) return false
+    val previous = before.filter { it.editable && it.resourceId == field.resourceId && it.name == field.name }
+    return previous.isEmpty() || (field.focused && field.resourceId == VIVO_SEARCH_EDIT &&
+        previous.none { it.focused || it.secret })
 }
 
 /** 原始快照的编号不变,只把元素和窗口树收窄到指定 App 的应用窗口。 */

@@ -8,10 +8,8 @@ import android.app.Activity
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -20,6 +18,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,10 +65,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.core.app.ActivityCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import com.wangzan101.mika.core.chat.GeneratedPhoto
+import com.wangzan101.mika.core.agent.GeneratedPhoto
 import com.wangzan101.mika.ui.components.cardSurface
+import com.wangzan101.mika.ui.components.PermissionDenial
+import com.wangzan101.mika.ui.components.appDetailsIntent
 import com.wangzan101.mika.ui.theme.MikaColors
 import com.wangzan101.mika.ui.theme.MikaIcons
 import com.wangzan101.mika.ui.theme.MikaTheme
@@ -76,7 +77,13 @@ import com.wangzan101.mika.ui.theme.MikaType
 import com.wangzan101.mika.ui.theme.MikaRadius
 import com.wangzan101.mika.ui.theme.MikaShapes
 import kotlinx.coroutines.launch
-import com.wangzan101.mika.browser.ui.findActivity
+import com.wangzan101.mika.core.miniapp.AppOrigin
+import com.wangzan101.mika.core.miniapp.MiniAppPackage
+import com.wangzan101.mika.miniapp.MiniAppImportActivity
+import com.wangzan101.mika.miniapp.MiniAppTransfer
+import com.wangzan101.mika.ui.components.ButtonKind
+import com.wangzan101.mika.ui.components.ButtonSize
+import com.wangzan101.mika.ui.components.MikaButton
 import com.wangzan101.mika.settings.ui.models.refresh
 
 /** 对话页附件的说法。 */
@@ -88,6 +95,7 @@ object AttachCopy {
     val RECENT: String get() = tr(R.string.attach_recent)
     val RECENT_PARTIAL: String get() = tr(R.string.attach_recent_partial)
     val ALL: String get() = tr(R.string.attach_all)
+    val MORE: String get() = tr(R.string.attach_more)
     val CHANGE: String get() = tr(R.string.attach_change)
     val NO_PHOTOS: String get() = tr(R.string.attach_no_photos)
     val NEED_ACCESS: String get() = tr(R.string.attach_need_access)
@@ -95,6 +103,7 @@ object AttachCopy {
     val GRANT_HINT: String get() = tr(R.string.attach_grant_hint)
     val FULL: String get() = tr(R.string.attach_full, AttachTray.LIMIT)
     val NO_CAMERA: String get() = tr(R.string.attach_no_camera)
+    val CAMERA_DENIED: String get() = tr(R.string.attach_camera_denied)
     val GONE: String get() = tr(R.string.attach_gone)
     val IMPORTING: String get() = tr(R.string.attach_importing)
 
@@ -119,6 +128,9 @@ internal class AttachLaunchers(
     val toggle: (PendingAttachment) -> Unit,
 )
 
+/** 相机权限被拒过的记号:点「拍照」时据此判断系统是不是不再弹框。 */
+private val CameraDenial = PermissionDenial("attach", "camera_denied", Manifest.permission.CAMERA)
+
 @Composable
 internal fun rememberAttachLaunchers(
     onPicked: (List<String>) -> Unit,
@@ -134,6 +146,8 @@ internal fun rememberAttachLaunchers(
     }
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         access = RecentPhotos.access(context)
+        // 只记下拒没拒;系统是不是不再弹框,等下次点「允许访问照片」时再判断(见 PermissionDenial)
+        RecentPhotos.denial.record(context, denied = access == PhotoAccess.None)
         refresh++
     }
     // 回到 App 时(可能刚在系统设置里改过照片权限、刚拍了照)重新看一眼;面板刚打开那一次上面已经在读
@@ -173,7 +187,10 @@ internal fun rememberAttachLaunchers(
         }
     }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) startCamera()
+        CameraDenial.record(context, denied = !granted)
+        // 拒绝时只说一声:这时还分不清是拒了、还是按返回取消了弹框,不当场甩去设置页;
+        // 下次点「拍照」时系统已不再弹框,才去 App 信息页(见 PermissionDenial)
+        if (granted) startCamera() else Toast.makeText(context, AttachCopy.CAMERA_DENIED, Toast.LENGTH_SHORT).show()
     }
     val album = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(AttachTray.LIMIT)) { uris ->
         onPicked(uris.map { it.toString() })
@@ -184,8 +201,12 @@ internal fun rememberAttachLaunchers(
     val openAlbum = { album.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
     return AttachLaunchers(
         camera = {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) startCamera()
-            else cameraPermission.launch(Manifest.permission.CAMERA)
+            when {
+                ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED -> startCamera()
+                // 拒过而且系统不再弹框:只能去 App 信息里开
+                CameraDenial.blocked(context) -> context.startActivity(appDetailsIntent(context))
+                else -> cameraPermission.launch(Manifest.permission.CAMERA)
+            }
         },
         album = openAlbum,
         files = { files.launch(arrayOf("*/*")) },
@@ -193,27 +214,35 @@ internal fun rememberAttachLaunchers(
         access = access,
         recent = recent,
         grant = {
-            val activity = context.findActivity()
-            val blocked = access == PhotoAccess.None && RecentPhotos.asked(context) && activity != null &&
-                RecentPhotos.permissions().none { ActivityCompat.shouldShowRequestPermissionRationale(activity, it) }
             RecentPhotos.markAsked(context)
-            // 用户选过「不再询问」:系统不会再弹窗,只能去 App 信息里开
-            if (blocked) context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+            // 拒过而且系统不再弹框:只能去 App 信息里开
+            if (access == PhotoAccess.None && RecentPhotos.denial.blocked(context)) context.startActivity(appDetailsIntent(context))
             else permissions.launch(RecentPhotos.permissions())
         },
         toggle = { if (!onToggle(it)) onFull() },
     )
 }
 
-/** 最近的一张照片:方块缩略图;选中时蓝框、淡蓝罩、右上角蓝底序号,没选时右上角一个空心圈。 */
+/**
+ * 最近的一张照片:方块缩略图;选中时蓝框、淡蓝罩、右上角蓝底序号,没选时右上角一个空心圈。
+ * 点一下交给 [onClick](选上或取消);给了 [onPreview] 时长按看大图,选中状态不变。
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun RecentCell(photo: PendingAttachment, order: Int?, onClick: () -> Unit) {
+internal fun RecentCell(photo: PendingAttachment, order: Int?, onClick: () -> Unit, onPreview: (() -> Unit)? = null) {
     val c = MikaTheme.colors
     val thumb = rememberAttachImage(AttachImage.Picked(photo.uri), RECENT_PX)
+    val selectLabel = stringResource(if (order != null) R.string.attach_deselect else R.string.attach_select)
+    val previewLabel = stringResource(R.string.attach_view_large)
+    val press = if (onPreview == null) {
+        Modifier.clickable(onClickLabel = selectLabel, onClick = onClick)
+    } else {
+        Modifier.combinedClickable(onClickLabel = selectLabel, onLongClickLabel = previewLabel, onLongClick = onPreview, onClick = onClick)
+    }
     Box(
         Modifier.testTag("recent-photo").aspectRatio(1f).clip(CellShape).background(c.fill)
             .semantics { selected = order != null }
-            .clickable(onClickLabel = if (order != null) stringResource(R.string.attach_deselect) else stringResource(R.string.attach_select), onClick = onClick),
+            .then(press),
     ) {
         thumb?.let { Image(it, photo.name, Modifier.matchParentSize(), contentScale = ContentScale.Crop) }
         if (order != null) Box(Modifier.matchParentSize().background(c.accent.copy(alpha = 0.12f)).border(2.5.dp, c.accent, CellShape))
@@ -224,6 +253,22 @@ internal fun RecentCell(photo: PendingAttachment, order: Int?, onClick: () -> Un
             contentAlignment = Alignment.Center,
         ) {
             if (order != null) Text("$order", style = BadgeText, color = c.onAccent)
+        }
+    }
+}
+
+/** 预览一张还没发出的照片:在 App 的查看页看大图;读不到时提示一声。 */
+@Composable
+internal fun rememberPhotoPreview(): (PendingAttachment) -> Unit {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    return remember(context, scope) {
+        { photo ->
+            scope.launch {
+                if (!AttachFiles.openPending(context, photo.uri, photo.name)) {
+                    Toast.makeText(context, AttachCopy.GONE, Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 }
@@ -310,8 +355,38 @@ internal fun PendingTray(
 internal fun SentAttachments(parsed: AttachmentMessage.Parsed, conversationId: String?, maxWidth: Dp, onOpen: (AttachmentMessage.Item) -> Unit) {
     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (parsed.photos.isNotEmpty()) SentPhotos(parsed.photos, conversationId, maxWidth, onOpen)
-        for (f in parsed.files) SentFileCard(f, maxWidth) { onOpen(f) }
+        for (f in parsed.files) {
+            SentFileCard(f, maxWidth) { onOpen(f) }
+            if (conversationId != null && f.name.endsWith(".mikaapp", ignoreCase = true)) ImportMiniApp(conversationId, f)
+        }
     }
+}
+
+/** 发出的 `.mikaapp` 附件下面的「导入为小应用」：读出附件（在后台）交给导入页，先给人看再装。 */
+@Composable
+private fun ImportMiniApp(conversationId: String, f: AttachmentMessage.Item) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    MikaButton(
+        stringResource(R.string.miniapp_import_card),
+        {
+            busy = true
+            scope.launch {
+                val bytes = AttachFiles.readSent(context, conversationId, f.path, MiniAppPackage.MAX_BYTES)
+                busy = false
+                if (bytes == null) {
+                    Toast.makeText(context, R.string.miniapp_import_card_failed, Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                MiniAppImportActivity.openHanded(context, MiniAppTransfer.handoff(bytes, AppOrigin.Imported))
+            }
+        },
+        Modifier.testTag("sent-file-import-miniapp"),
+        kind = ButtonKind.Secondary,
+        size = ButtonSize.Small,
+        enabled = !busy,
+    )
 }
 
 /** 回答里模型产出的 `/workspace/...` 引用:照片排格子、文件画卡片,和回答一起左对齐。 */

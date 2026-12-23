@@ -47,11 +47,31 @@ class ModelsCopyTest {
         assertEquals(listOf(RoleChoice.SameAsMain), fixedChoices(ModelRole.Light))
     }
 
+    @Test fun visionSwitchOnlyInfersVisionForASingleModel() {
+        val group = ModelGroup("g", "看图组", members = listOf(GroupMember(main.id, 0), GroupMember(vl.id, 1)))
+        val configs = listOf(main, vl.copy(capabilities = caps.copy(vision = true)))
+        val grouped = ui(RoleChoices(vision = RoleChoice.Group(group.id)), configs = configs, groups = listOf(group))
+        val followingGroup = grouped.copy(roles = RoleChoices(mainGroup = group.id, vision = RoleChoice.SameAsMain))
+        assertFalse(grouped.usedForVision(ds.id, main.model))
+        assertFalse(followingGroup.usedForVision(ds.id, main.model))
+        assertTrue(ui(RoleChoices(vision = RoleChoice.Model(main.id))).usedForVision(ds.id, main.model))
+        assertTrue(ui(RoleChoices(main = main.id, vision = RoleChoice.SameAsMain)).usedForVision(ds.id, main.model))
+    }
+
     @Test fun groupRoleLineShowsMemberCount() {
         val g = ModelGroup("g", "主力组", members = listOf(GroupMember("c1"), GroupMember("c2")))
         val u = ui(RoleChoices(mainGroup = "g"), groups = listOf(g))
         val line = ModelsCopy.roleLine(u, ModelRole.Main)
         assertEquals("主力组", line.title)
         assertEquals("2 个模型", line.subtitle)
+    }
+
+    @Test fun providerNameAddsNicknameThroughOneFormat() {
+        assertEquals("DeepSeek", ModelsCopy.providerName(ds))
+        assertEquals("DeepSeek（工作）", ModelsCopy.providerName(ds.copy(nickname = "工作")))
+        val cf = Provider("p3", "Cloudflare Workers AI", ProviderConfig.Kind.OpenAiCompat,
+            "https://api.cloudflare.com/client/v4/accounts/abcd1234efgh5678/ai/v1")
+        assertEquals("Cloudflare Workers AI（abcd…5678）", ModelsCopy.providerName(cf))
+        assertEquals("Cloudflare Workers AI（个人）", ModelsCopy.providerName(cf.copy(nickname = "个人")))
     }
 }

@@ -1,7 +1,7 @@
 package com.wangzan101.mika.cap.phone.a11y
 
 /** 屏幕坐标里的一块矩形(像素)。纯数据,好算、好测;要交给安卓时再换成 Rect。 */
-internal data class WatchRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+data class WatchRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     fun overlaps(other: WatchRect): Boolean =
         left < other.right && other.left < right && top < other.bottom && other.top < bottom
 }

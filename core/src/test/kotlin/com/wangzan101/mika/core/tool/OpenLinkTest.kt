@@ -3,6 +3,8 @@ package com.wangzan101.mika.core.tool
 import com.wangzan101.mika.core.safety.gate.IrreversibleDetector
 import com.wangzan101.mika.core.safety.gate.needsCheck
 import com.wangzan101.mika.core.learn.knowledge.Link
+import com.wangzan101.mika.core.learn.knowledge.KnowledgeEntry
+import com.wangzan101.mika.core.learn.knowledge.Surface
 import com.wangzan101.mika.core.model.Part
 import com.wangzan101.mika.core.screen.uistate.ActionResult
 import com.wangzan101.mika.core.screen.uistate.ScreenPort
@@ -69,9 +71,35 @@ class OpenLinkTest {
         assertEquals(listOf(Triple(null, "https://example.com/a", "com.example.app")), s.opened)
     }
 
+    @Test fun webLinkOnTheAppsOwnSiteOpensWithThatApp() = runTest {
+        val s = LinkScreen()
+        val e = KnowledgeEntry("yt", "YT", Surface.Android, listOf("com.yt"), emptyList(), emptyList(), null, "", "正文", webDomains = listOf("yt.com"))
+        val dd = toolDispatcher(s, deepLinks = true).also { it.allowLinks(e) }
+        for (u in listOf("https://yt.com/results?q=cats", "https://www.yt.com/watch?v=1", "http://m.yt.com/")) {
+            val r = dd.execute(call("""{"uri":"$u","package":"com.yt"}"""))
+            assertTrue(u + r.content, r.content["ok"]!!.jsonPrimitive.boolean)
+        }
+        assertEquals(3, s.opened.size)
+        // 别的包、别的站点、冒充的主机、带用户名或端口、非网页协议:都不放行
+        for ((u, p) in listOf(
+            "https://yt.com/a" to "com.other", "https://example.com/a" to "com.yt", "https://yt.com.evil.io/a" to "com.yt",
+            "https://evilyt.com/a" to "com.yt", "https://a@yt.com/a" to "com.yt", "https://yt.com:8443/a" to "com.yt", "ytapp://yt.com/a" to "com.yt",
+        )) assertEquals(u, "invalid_link", dd.execute(call("""{"uri":"$u","package":"$p"}""")).content.s("error"))
+        assertEquals(3, s.opened.size)
+        assertTrue(dd.linkAllowed(null, "https://yt.com/x", "com.yt"))
+        assertFalse(dd.linkAllowed(null, "https://yt.com/x", null))
+    }
+
+    @Test fun unresolvedWebLinkReportsSoTheModelFallsBackToTheApp() = runTest {
+        val s = LinkScreen(result = ActionResult.Failed("link_unresolved"))
+        val e = KnowledgeEntry("yt", "YT", Surface.Android, listOf("com.yt"), emptyList(), emptyList(), null, "", "正文", webDomains = listOf("yt.com"))
+        val r = toolDispatcher(s, deepLinks = true).also { it.allowLinks(e) }.execute(call("""{"uri":"https://yt.com/x","package":"com.yt"}"""))
+        assertEquals("link_unresolved", r.content.s("error"))
+    }
+
     @Test fun unknownSettingsActionRejected() = runTest {
         val s = LinkScreen()
-        for (a in listOf("android.settings.SOME_VENDOR_PAGE", "android.intent.action.CALL", "android.intent.action.VIEW")) {
+        for (a in listOf("android.intent.action.CALL", "android.intent.action.VIEW", "com.vendor.settings.PAGE", "android.settings.")) {
             assertEquals(a, "invalid_link", d(s).execute(call("""{"action":"$a"}""")).content.s("error"))
         }
         assertTrue(s.opened.isEmpty())
@@ -81,12 +109,14 @@ class OpenLinkTest {
         assertEquals(listOf(Triple("android.settings.WIFI_SETTINGS", null, null)), s.opened)
     }
 
-    @Test fun everyWhitelistedActionPassesPolicy() {
+    @Test fun anyAndroidSettingsActionPassesPolicy() {
         for (a in LinkPolicy.SETTINGS_ACTIONS) {
             val uri = if (a == LinkPolicy.APP_DETAILS) "package:com.x.y" else null
             assertNull(a, LinkPolicy.check(a, uri, null))
         }
-        assertEquals(14, LinkPolicy.SETTINGS_ACTIONS.size)
+        // 不在例子里的设置页、带 package: 的某个 App 的设置页也能开
+        assertNull(LinkPolicy.check("android.settings.APP_NOTIFICATION_SETTINGS", null, null))
+        assertNull(LinkPolicy.check("android.settings.MANAGE_UNKNOWN_APP_SOURCES", "package:com.x.y", null))
     }
 
     @Test fun appDetailsNeedsPackageUri() = runTest {
@@ -95,8 +125,8 @@ class OpenLinkTest {
         assertEquals("invalid_link", d(s).execute(call("""{"action":"$a"}""")).content.s("error"))
         assertEquals("invalid_link", d(s).execute(call("""{"action":"$a","uri":"https://x.com"}""")).content.s("error"))
         assertEquals("invalid_link", d(s).execute(call("""{"action":"$a","uri":"package:not a package"}""")).content.s("error"))
-        // 其他设置页不带数据
-        assertEquals("invalid_link", d(s).execute(call("""{"action":"android.settings.WIFI_SETTINGS","uri":"package:com.x.y"}""")).content.s("error"))
+        // 设置页只带 package: 数据
+        assertEquals("invalid_link", d(s).execute(call("""{"action":"android.settings.WIFI_SETTINGS","uri":"https://x.com"}""")).content.s("error"))
         assertTrue(s.opened.isEmpty())
         val r = d(s).execute(call("""{"action":"$a","uri":"package:com.x.y"}"""))
         assertTrue(r.content.toString(), r.content["ok"]!!.jsonPrimitive.boolean)

@@ -1,5 +1,6 @@
 package com.wangzan101.mika.calls.ui
 
+import com.wangzan101.mika.settings.ui.SettingsFocusKey
 import android.Manifest
 import android.app.ActivityManager
 import android.app.NotificationManager
@@ -46,7 +47,6 @@ import com.wangzan101.mika.ui.theme.MikaSpace
 import com.wangzan101.mika.ui.theme.MikaTheme
 import kotlinx.coroutines.launch
 import com.wangzan101.mika.chat.ui.readiness
-import com.wangzan101.mika.memory.ui.Link
 import com.wangzan101.mika.settings.ui.models.Page
 import com.wangzan101.mika.settings.ui.models.refresh
 
@@ -78,13 +78,18 @@ internal data class CallDeviceControls(
     val notificationActionLabel: Int,
     val phoneAction: () -> Unit,
     val notificationAction: () -> Unit,
-    val callChannelAction: () -> Unit,
     val batteryAction: () -> Unit,
 )
 
-/** Returning from any system page reads actual state; it never opts in or starts standby. */
+/**
+ * Returning from any system page reads actual state; it never opts in or starts standby.
+ * [onOpenPermission] 不为空时,电话权限、通知权限、电池这类系统权限不在这里开,跳到设置 › 权限那一行(SettingsFocusKey);
+ * 来电、待命两个通知渠道被关是 AI 电话自己的事,照旧打开渠道设置。
+ */
 @Composable
-internal fun rememberCallDeviceControls(runtime: CallRuntime, onSettingsError: () -> Unit): CallDeviceControls {
+internal fun rememberCallDeviceControls(
+    runtime: CallRuntime, onOpenPermission: ((String) -> Unit)? = null, onSettingsError: () -> Unit,
+): CallDeviceControls {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
@@ -143,7 +148,7 @@ internal fun rememberCallDeviceControls(runtime: CallRuntime, onSettingsError: (
         readiness = status,
         phoneActionLabel = if (phoneDenied) R.string.calls_device_open_app_settings else R.string.calls_device_allow_phone,
         notificationActionLabel = if (requestNotification) R.string.calls_device_allow_notifications else R.string.calls_notification_settings,
-        phoneAction = {
+        phoneAction = onOpenPermission?.let { { it(SettingsFocusKey.PERM_PHONE) } } ?: {
             val missing = readCallDeviceReadiness(context).missingPhonePermissions
             when {
                 missing.isEmpty() -> readBack()
@@ -152,7 +157,10 @@ internal fun rememberCallDeviceControls(runtime: CallRuntime, onSettingsError: (
             }
         },
         notificationAction = {
-            when (val block = readCallDeviceReadiness(context).notificationBlock) {
+            val block = readCallDeviceReadiness(context).notificationBlock
+            if (onOpenPermission != null && (block == CallNotificationBlock.Permission || block == CallNotificationBlock.App)) {
+                onOpenPermission(SettingsFocusKey.PERM_NOTIFICATIONS)
+            } else when (block) {
                 CallNotificationBlock.Permission -> if (notificationDenied) openSettings(appNotifications, appDetails)
                     else requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
                 CallNotificationBlock.CallChannel, CallNotificationBlock.StandbyChannel ->
@@ -161,8 +169,8 @@ internal fun rememberCallDeviceControls(runtime: CallRuntime, onSettingsError: (
                 CallNotificationBlock.None -> readBack()
             }
         },
-        callChannelAction = { openChannel(CallNotifications.CHANNEL) },
-        batteryAction = { openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), appDetails) },
+        batteryAction = onOpenPermission?.let { { it(SettingsFocusKey.SCREEN_OFF_BATTERY) } }
+            ?: { openSettings(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS), appDetails) },
     )
 }
 
@@ -195,45 +203,6 @@ private fun readCallDeviceReadiness(context: Context): CallDeviceReadiness {
     return CallDeviceReadiness(missing, notificationBlock, batteryPolicy)
 }
 
-@Composable
-internal fun CallPermissionRows(device: CallDeviceControls, helperConnected: Boolean, enabled: Boolean, onHelperSetup: () -> Unit) {
-    val checks = device.readiness
-    val phoneAction = device.phoneAction.takeIf { enabled && !checks.phoneAllowed }
-    ListRow(
-        MikaIcons.Phone, stringResource(R.string.calls_device_phone_permissions),
-        stringResource(if (checks.phoneAllowed) R.string.calls_device_permission_granted else R.string.calls_device_phone_permissions_note),
-        tone = if (checks.phoneAllowed) TileTone.Ok else TileTone.Warn,
-        detail = phoneAction?.let { stringResource(device.phoneActionLabel) }, detailColor = MikaTheme.colors.accent,
-        onClick = phoneAction,
-    ) { if (phoneAction != null) RowChevron() }
-
-    val notificationAction = device.notificationAction.takeIf { enabled && !checks.standbyNotificationsAllowed }
-    ListRow(
-        MikaIcons.Bell, stringResource(R.string.calls_device_notifications),
-        stringResource(when (checks.notificationBlock) {
-            CallNotificationBlock.Permission -> R.string.calls_device_notifications_permission_missing
-            CallNotificationBlock.App -> R.string.calls_device_notifications_app_off
-            CallNotificationBlock.CallChannel -> R.string.calls_device_notifications_calls_off
-            CallNotificationBlock.StandbyChannel -> R.string.calls_device_notifications_standby_off
-            CallNotificationBlock.Unknown -> R.string.calls_device_notifications_unknown
-            CallNotificationBlock.None -> R.string.calls_device_permission_granted
-        }),
-        tone = if (checks.standbyNotificationsAllowed) TileTone.Ok else TileTone.Warn,
-        detail = notificationAction?.let { stringResource(device.notificationActionLabel) }, detailColor = MikaTheme.colors.accent,
-        onClick = notificationAction,
-    ) { if (notificationAction != null) RowChevron() }
-
-    val helperAction = onHelperSetup.takeIf { enabled }
-    ListRow(
-        MikaIcons.Link, stringResource(R.string.calls_helper_name),
-        stringResource(if (helperConnected) R.string.calls_device_helper_connected else R.string.calls_helper_disconnected),
-        tone = if (helperConnected) TileTone.Ok else TileTone.Warn,
-        detail = helperAction?.let { stringResource(if (helperConnected) R.string.calls_helper_manage else R.string.calls_helper_set_up) },
-        detailColor = MikaTheme.colors.accent,
-        onClick = helperAction,
-    ) { if (helperAction != null) RowChevron() }
-}
-
 internal fun backgroundStandbyStatus(config: CallConfig, state: CallRuntimeState): Int = when {
     !config.autoAnswer -> R.string.calls_background_auto_off
     state.backgroundStandbyStarting -> R.string.calls_background_starting
@@ -254,25 +223,8 @@ internal fun CallBackgroundStandbyRow(
         stringResource(backgroundStandbyStatus(config, state)),
         tone = if (state.backgroundStandbyRunning) TileTone.Ok else TileTone.Neutral,
         detail = action?.let { stringResource(if (canStart) R.string.calls_background_start else R.string.calls_device_and_permissions) },
-        detailColor = MikaTheme.colors.accent, onClick = action,
+        detailColor = MikaTheme.colors.ink, onClick = action,
     ) { if (action != null) RowChevron() }
-}
-
-@Composable
-internal fun CallBatterySettingsRow(device: CallDeviceControls, enabled: Boolean) {
-    val battery = device.readiness.batteryPolicy
-    ListRow(
-        MikaIcons.Gear, stringResource(R.string.calls_background_battery),
-        stringResource(when (battery) {
-            CallBatteryPolicy.Restricted -> R.string.calls_background_battery_restricted
-            CallBatteryPolicy.Managed -> R.string.calls_background_battery_managed
-            CallBatteryPolicy.Unrestricted -> R.string.calls_background_battery_unrestricted
-            CallBatteryPolicy.Unknown -> R.string.calls_background_battery_unknown
-        }),
-        tone = if (battery == CallBatteryPolicy.Restricted) TileTone.Warn else TileTone.Neutral,
-        detail = if (enabled) stringResource(R.string.calls_background_open_battery) else null,
-        detailColor = MikaTheme.colors.accent, onClick = device.batteryAction.takeIf { enabled },
-    ) { if (enabled) RowChevron() }
 }
 
 @Composable

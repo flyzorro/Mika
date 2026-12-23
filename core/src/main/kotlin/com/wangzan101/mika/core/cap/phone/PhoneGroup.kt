@@ -26,7 +26,7 @@ internal interface PhoneTool : AgentTool {
 internal object PhoneGroup {
     val tools: List<AgentTool> = ScreenTool.of(PHONE_FAMILY) + listOf(
         PhoneQuery, PhoneFind, PhoneExtract, PhoneCollect, PhoneWait, PhoneEventTool,
-        PhoneDialog, PhoneGesture, PhoneSmsLogin, SetWheel, PhoneRun, DoEach, PhoneDdzTurn, PhoneCommand, ListApps, LaunchApp, PhoneMahjongHint, JjDdzHint, AppAfterTask, ShareText, ShareAudio, ShareImage, OpenLink,
+        PhoneDialog, PhoneGesture, SetWheel, PhoneRun, DoEach, PhoneDdzTurn, PhoneCommand, ListApps, LaunchApp, TakeUserApp, PresentToUser, PhoneMahjongHint, JjDdzHint, AppAfterTask, ShareText, ShareAudio, ShareImage, ShareVideo, OpenLink,
         SetAlarm, SetTimer, ShowAlarms, AddCalendarEvent, BulkAddCalendarEvents,
     )
 }

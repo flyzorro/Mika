@@ -1,6 +1,8 @@
 package com.wangzan101.mika.cap.web
 
+import com.wangzan101.mika.diag.MikaLog
 import android.util.Log
+import com.wangzan101.mika.BuildConfig
 import com.wangzan101.mika.core.cap.web.cdp.CdpSession
 import com.wangzan101.mika.core.screen.uistate.ActionResult
 import com.wangzan101.mika.core.screen.uistate.ElementLocator
@@ -80,7 +82,7 @@ internal suspend fun WebScreen.fused(tab: WebTab, s: PageScript, session: CdpSes
         Log.i(TAG, "element fusion skipped on tab ${tab.id}: ${(outcome as ElementProbe.Outcome.Skipped).reason}")
         return null
     }
-    Log.d(TAG, "element fusion $id: ${outcome.stats}")
+    if (BuildConfig.DEBUG) Log.d(TAG, "element fusion $id: ${outcome.stats}")
     val r = outcome.result
     // 补信息期间页面又动了:如实标上
     val moved = s.mutationCount() != mut
@@ -127,7 +129,7 @@ internal suspend fun WebScreen.viewFrame(tab: WebTab): android.graphics.Bitmap? 
     if (tab.destroyed || v.width <= 0 || v.height <= 0) return@withContext null
     runCatching {
         android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888).also { v.draw(android.graphics.Canvas(it)) }
-    }.onFailure { Log.w(TAG, "could not draw borrowed tab ${tab.id}", it) }.getOrNull()
+    }.onFailure { MikaLog.w(TAG, "could not draw borrowed tab ${tab.id}", it) }.getOrNull()
 }
 
 /**

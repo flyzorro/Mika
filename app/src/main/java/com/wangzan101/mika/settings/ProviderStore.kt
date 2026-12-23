@@ -1,5 +1,6 @@
 package com.wangzan101.mika.settings
 
+import com.wangzan101.mika.core.model.redactProviderHeaderErrors
 import android.content.Context
 import com.wangzan101.mika.core.agent.GroupWeights
 import com.wangzan101.mika.core.agent.ModelHealthRegistry
@@ -9,6 +10,7 @@ import com.wangzan101.mika.core.model.chatgpt.ChatGptTokens
 import com.wangzan101.mika.core.model.Capabilities
 import com.wangzan101.mika.core.model.ChatModel
 import com.wangzan101.mika.core.model.ClientHeaders
+import com.wangzan101.mika.core.model.providerHeadersRedirectInterceptor
 import com.wangzan101.mika.core.model.ModelCatalog
 import com.wangzan101.mika.core.model.ModelEndpoint
 import com.wangzan101.mika.core.model.ModelGroup
@@ -54,8 +56,6 @@ class ProviderStore(
     dir: File,
     internal val cipher: KeyCipher,
     internal val usage: UsageSink = UsageSink { _, _ -> },
-    /** 每次请求前实时查询这家当前本地日的已报告 Token；默认不启用每日限制。 */
-    internal val dailyUsage: (String) -> Long = { 0L },
     internal val newId: () -> String = { UUID.randomUUID().toString() },
     /** 发给模型服务的 User-Agent;App 给 `Mika/<版本>`。 */
     internal val userAgent: String = "Mika",
@@ -71,6 +71,8 @@ class ProviderStore(
     internal val proactiveUsage: () -> Long = { 0L },
     internal val proactiveLimit: () -> Long = { ProactiveBudget.DEFAULT_DAILY_LIMIT },
     internal val proactiveCalls: () -> Long = { 0L },
+    /** 角色和组以外仍拥有配置的外部引用；组合根只提供 id 集，不让设置层依赖聊天或界面。 */
+    internal val externalConfigReferences: () -> Set<String> = { emptySet() },
     /**
      * 建可调用的模型:配置、Key、服务商列表里给这个模型单独指定的接口(没有为 null,按配置的接口类型和地址)、请求头等。
      * 为 null 时用内置的适配器(测试里换成假的)。
@@ -84,6 +86,7 @@ class ProviderStore(
     internal val accountTokens = mutableMapOf<String, AccountTokens>()
     internal val configFile = File(dir, CONFIG_FILE)
     internal val keyFile = File(dir, KEY_FILE)
+    internal val headerFile = File(dir, HEADER_FILE)
     internal val chatGptHostFile = File(dir, CHATGPT_HOST_FILE)
     internal val json = Json { ignoreUnknownKeys = true }
 
@@ -115,9 +118,11 @@ class ProviderStore(
 
     /** 服务商 id → 加密后的 Key。 */
     internal var keys: Map<String, String> = emptyMap()
+    internal val headerSecrets = ProviderHeaderSecrets(headerFile, cipher)
 
     init {
         dir.mkdirs()
+        headerSecrets.load()
         load()
     }
 
@@ -136,6 +141,8 @@ class ProviderStore(
             val apiKey: String,
             val model: String,
             val sessionHeader: String?,
+            /** 这把密钥出自哪家服务商:搜索接地按它的密钥池轮换。 */
+            val providerId: String,
         ) : GroundingTarget
 
         class Unsupported(override val providerName: String) : GroundingTarget
@@ -143,7 +150,6 @@ class ProviderStore(
 
     internal fun JsonObject.str(k: String) = this[k]!!.jsonPrimitive.content
     internal fun JsonObject.positiveInt(k: String) = (this[k] as? JsonPrimitive)?.intOrNull?.takeIf { it > 0 }
-    internal fun JsonObject.positiveLong(k: String) = (this[k] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 }
 
     /** 给出进程里那一份的 Application。 */
     interface Owner {
@@ -166,14 +172,15 @@ class ProviderStore(
         val configs = if (existing == null) _configs.value + selected else _configs.value.map {
             if (it.id == existing.id) selected else it
         }
-        // 没有用途、也不在任何组里的配置删掉(和 [prune] 一样)
-        val used = roles.referenced + _groups.value.flatMap { g -> g.members.map { it.configId } }
+        // 没有用途、组或对话引用的配置删掉(和 [prune] 一样)
+        val used = roles.referenced + _groups.value.flatMap { g -> g.members.map { it.configId } } + externalConfigReferences()
         return saveRoleSelection(_providers.value, configs.filter { it.id in used }, roles)
     }
 
     companion object {
         internal const val CONFIG_FILE = "providers.json"
         internal const val KEY_FILE = "provider-keys.json"
+        internal const val HEADER_FILE = "provider-headers.json"
         internal const val CHATGPT_HOST_FILE = "chatgpt-host.json"
 
         /** 各家预设沿用的旧上下文默认值;预设改了默认后,存着这个值的配置由 [repairStaleContextDefaults] 跟上去。 */
@@ -186,13 +193,26 @@ class ProviderStore(
         internal const val USE_NONE = "none"
 
         // 连服务商的客户端都经 NetProxy 建:走设置 › 网络代理,本机、局域网地址(本地模型)直连
-        internal val http by lazy { NetProxy.shared.client(OkHttpClient.Builder().readTimeout(120, TimeUnit.SECONDS)) }
+        internal val http by lazy {
+            NetProxy.shared.client(
+                OkHttpClient.Builder()
+                    .readTimeout(DEFAULT_MODEL_READ_TIMEOUT_SECONDS.toLong(), TimeUnit.SECONDS)
+                    .addInterceptor { chain -> redactProviderHeaderErrors(chain) }
+                    .addNetworkInterceptor { chain -> providerHeadersRedirectInterceptor(chain) },
+            )
+        }
 
         /** 和对话模型共用的连接池;同一服务商的其他请求(如语音转写)也用它。 */
         val modelHttp: OkHttpClient get() = http
 
         /** 列模型、账号登录换令牌用的:读超时短一些,同样走网络代理。 */
-        internal val shortHttp by lazy { NetProxy.shared.client(OkHttpClient.Builder().readTimeout(30, TimeUnit.SECONDS)) }
+        internal val shortHttp by lazy {
+            NetProxy.shared.client(
+                OkHttpClient.Builder().readTimeout(30, TimeUnit.SECONDS)
+                    .addInterceptor { chain -> redactProviderHeaderErrors(chain) }
+                    .addNetworkInterceptor { chain -> providerHeadersRedirectInterceptor(chain) },
+            )
+        }
 
         internal val catalog by lazy { ModelCatalog(shortHttp) }
 
@@ -242,13 +262,13 @@ class ProviderStore(
 
         /** 产品里的那份(App 建):配置在 files/settings 下,Key 用 Android 密钥库加密,用量记到 [usage]。 */
         fun create(
-            context: Context, usage: UsageSink, userAgent: String, dailyUsage: (String) -> Long = { 0L },
+            context: Context, usage: UsageSink, userAgent: String,
             proactiveUsage: () -> Long = { 0L }, proactiveLimit: () -> Long = { ProactiveBudget.DEFAULT_DAILY_LIMIT },
-            proactiveCalls: () -> Long = { 0L },
+            proactiveCalls: () -> Long = { 0L }, externalConfigReferences: () -> Set<String> = { emptySet() },
         ): ProviderStore =
             ProviderStore(File(context.applicationContext.filesDir, "settings"), KeystoreKeyCipher(), usage,
-                dailyUsage = dailyUsage, userAgent = userAgent, proactiveUsage = proactiveUsage, proactiveLimit = proactiveLimit,
-                proactiveCalls = proactiveCalls)
+                userAgent = userAgent, proactiveUsage = proactiveUsage, proactiveLimit = proactiveLimit,
+                proactiveCalls = proactiveCalls, externalConfigReferences = externalConfigReferences)
 
         /** App 内共用的那份(经 [Owner] 给出)。 */
         fun get(context: Context): ProviderStore = (context.applicationContext as? Owner)?.providers

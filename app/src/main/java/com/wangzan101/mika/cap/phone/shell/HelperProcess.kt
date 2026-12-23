@@ -1,5 +1,6 @@
 package com.wangzan101.mika.cap.phone.shell
 
+import com.wangzan101.mika.diag.MikaLog
 import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.content.AttributionSource
@@ -8,6 +9,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.ProviderInfo
 import android.os.Binder
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -40,7 +42,7 @@ object HelperProcess {
     @JvmStatic
     fun main(args: Array<String>) {
         if (args.size < 3) {
-            Log.e(TAG, "usage: HelperMain <package> <uid> <cert-sha256> (nonce on stdin)")
+            MikaLog.e(TAG, "usage: HelperMain <package> <uid> <cert-sha256> (nonce on stdin)")
             exitProcess(2)
         }
         val packageName = args[0]
@@ -50,9 +52,10 @@ object HelperProcess {
         val launchNonce = runCatching { System.`in`.bufferedReader().readLine()?.trim() }.getOrNull()
         runCatching { System.`in`.close() }
         if (launchNonce.isNullOrEmpty()) {
-            Log.e(TAG, "no nonce on stdin")
+            MikaLog.e(TAG, "no nonce on stdin")
             exitProcess(2)
         }
+        if (HelperHandoff.mustDropRoot(Process.myUid())) relaunchAsShell(packageName, appUid, certPin, launchNonce)
         // ShellContext 自建 ActivityThread 时要有主线程 Looper
         Looper.prepareMainLooper()
         val service = ShellService(allowedUid = appUid)
@@ -61,6 +64,26 @@ object HelperProcess {
         val helper = Helper(service, packageName, appUid, certPin)
         helper.start(launchNonce)
         Looper.loop()
+    }
+
+    /**
+     * 以 root(uid 0)起来的助手:adbd 本身是 root(adb root、ROM 开了 root 调试)时无线调试拉起来的,
+     * 以及 Shizuku 的 root 模式下由 UserService 转起的(见 [ShellService.startShellHelper])。Mika 只收 shell 交来的助手。
+     * Binder 认的是进程打开 /dev/binder 时的身份,本进程里改 uid 不算数:先降成 shell,再以 shell 身份另起一个助手,把口令交给它。
+     */
+    private fun relaunchAsShell(packageName: String, appUid: Int, certPin: String, nonce: String): Nothing {
+        try {
+            android.system.Os.setgid(HelperHandoff.SHELL_UID)
+            android.system.Os.setuid(HelperHandoff.SHELL_UID)
+            val child = ProcessBuilder(HelperHandoff.helperArgs(packageName, appUid, certPin))
+                .redirectOutput(File("/dev/null")).redirectError(File("/dev/null"))
+                .start()
+            child.outputStream.use { it.write(HelperHandoff.stdinLine(nonce)) }
+        } catch (t: Throwable) {
+            MikaLog.e(TAG, "could not relaunch the helper as shell", t)
+            exitProcess(1)
+        }
+        exitProcess(0)
     }
 
     private class Helper(
@@ -115,7 +138,7 @@ object HelperProcess {
             if (n == null) return Outcome.Rejected
             // 包名和 uid 可能被重装的别的 App 占用:签名对不上就不交 Binder,撤掉改动退出
             if (!signedAsPinned()) {
-                Log.e(TAG, "$packageName is missing or not signed with the pinned certificate; exiting")
+                MikaLog.e(TAG, "$packageName is missing or not signed with the pinned certificate; exiting")
                 runCatching { service.releaseAll() }
                 exitProcess(0)
             }
@@ -127,14 +150,14 @@ object HelperProcess {
                     IBinder::class.java, String::class.java,
                 ).invoke(am, authority, userId, token, TAG)
             } catch (t: Throwable) {
-                Log.w(TAG, "getContentProviderExternal failed", t)
+                MikaLog.w(TAG, "getContentProviderExternal failed", t)
                 return Outcome.Failed
             } ?: return Outcome.Failed
             try {
                 // 同名 authority 只可能属于一个包;还是核对一下,不把 Binder 交给 Mika 以外的 App
                 val info = holder.javaClass.getField("info").get(holder) as? ProviderInfo
                 if (info == null || info.packageName != packageName || info.applicationInfo?.uid != appUid) {
-                    Log.e(TAG, "provider $authority does not belong to $packageName/$appUid")
+                    MikaLog.e(TAG, "provider $authority does not belong to $packageName/$appUid")
                     return Outcome.Rejected
                 }
                 val provider = holder.javaClass.getField("provider").get(holder)!!
@@ -150,13 +173,18 @@ object HelperProcess {
                         putLong(HelperHandoff.KEY_GAVE_UP_AT, r.gaveUpAtMs)
                     }
                 }
+                // 带 AttributionSource 的 provider 调用从 Android 12 起才有;更早的系统交接不了
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                    MikaLog.w(TAG, "handoff needs Android 12+")
+                    return Outcome.Failed
+                }
                 val call = provider.javaClass.methods.first {
                     it.name == "call" && it.parameterTypes.size == 5 && it.parameterTypes[0] == AttributionSource::class.java
                 }
                 val caller = AttributionSource.Builder(Process.myUid()).setPackageName(ShellContext.SHELL_PACKAGE).build()
                 val result = call.invoke(provider, caller, authority, HelperHandoff.METHOD_ATTACH, null, extras) as Bundle?
                 if (result?.getBoolean(HelperHandoff.KEY_ACCEPTED) != true) {
-                    Log.w(TAG, "handoff rejected: ${result?.getString(HelperHandoff.KEY_REASON)}")
+                    MikaLog.w(TAG, "handoff rejected: ${result?.getString(HelperHandoff.KEY_REASON)}")
                     return Outcome.Rejected
                 }
                 val appBinder = result.getBinder(HelperHandoff.KEY_TOKEN) ?: return Outcome.Rejected
@@ -170,7 +198,7 @@ object HelperProcess {
                 Log.i(TAG, "handed off to $packageName")
                 return Outcome.Accepted
             } catch (t: Throwable) {
-                Log.w(TAG, "handoff failed", t)
+                MikaLog.w(TAG, "handoff failed", t)
                 return Outcome.Failed
             } finally {
                 runCatching {
@@ -185,7 +213,7 @@ object HelperProcess {
         private fun onAppDied(token: IBinder) {
             if (appToken !== token) return
             appToken = null
-            runCatching { service.releaseAll() }.onFailure { Log.w(TAG, "cleanup failed", it) }
+            runCatching { service.releaseAll() }.onFailure { MikaLog.w(TAG, "cleanup failed", it) }
             if (!installed()) {
                 Log.i(TAG, "$packageName is gone; exiting")
                 exitProcess(0)
@@ -221,7 +249,7 @@ object HelperProcess {
             val info = context.packageManager.getApplicationInfo(packageName, 0)
             info.flags and android.content.pm.ApplicationInfo.FLAG_STOPPED != 0
         }.getOrElse { t ->
-            Log.w(TAG, "cannot read stopped state of $packageName", t)
+            MikaLog.w(TAG, "cannot read stopped state of $packageName", t)
             false
         }
 
@@ -232,7 +260,7 @@ object HelperProcess {
             for (cmd in RestoreCommands.accessibility(current, me)) {
                 val r = service.runCommand(cmd)
                 if (r.getInt("exitCode", -1) != 0) {
-                    Log.w(TAG, "restore accessibility: '$cmd' failed: ${r.getString("output")?.trim()}")
+                    MikaLog.w(TAG, "restore accessibility: '$cmd' failed: ${r.getString("output")?.trim()}")
                     return
                 }
             }
@@ -273,7 +301,7 @@ object HelperProcess {
                 }
                 ActivityManager::class.java.getMethod("addOnUidImportanceListener", listenerClass, Int::class.javaPrimitiveType)
                     .invoke(manager, listener, ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED)
-            }.onFailure { Log.w(TAG, "cannot watch $packageName; relying on the app to restart the helper", it) }
+            }.onFailure { MikaLog.w(TAG, "cannot watch $packageName; relying on the app to restart the helper", it) }
         }
 
         private fun onUidImportance(uid: Int, importance: Int) {
@@ -306,7 +334,7 @@ object HelperProcess {
             val signers = info.signingInfo?.apkContentsSigners?.map { it.toByteArray() }
             info.applicationInfo?.uid == appUid && HelperHandoff.certPin(signers) == certPin
         }.getOrElse { t ->
-            Log.w(TAG, "cannot read signing info of $packageName", t)
+            MikaLog.w(TAG, "cannot read signing info of $packageName", t)
             false
         }
 

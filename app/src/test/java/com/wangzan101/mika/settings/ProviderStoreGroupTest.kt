@@ -58,7 +58,7 @@ class ProviderStoreGroupTest {
         val reloaded = store()
         assertEquals(listOf(g), reloaded.groups.value)
         assertEquals("g", reloaded.roles.value.resolveGroup(ModelRole.Main))
-        val pool = reloaded.modelFor(ModelRole.Main, ModelSession.of("conv")) as GroupPool
+        val pool = reloaded.primaryModelFor(ModelRole.Main, ModelSession.of("conv")) as GroupPool
         assertEquals(listOf("m1", "m2"), pool.members.map { it.model.name })
         assertEquals("主力兜底", pool.groupName)
     }
@@ -86,6 +86,46 @@ class ProviderStoreGroupTest {
         val g = ModelGroup("g", "g", members = listOf(GroupMember(a)))
         assertTrue(s.saveGroup(g))
         assertFalse(s.choose(ModelRole.Vision, RoleChoice.Group("g")))
+    }
+
+    @Test
+    fun mainGroupMemberInheritsItsVisionRoleUntilExplicitlyDisabled() {
+        val s = store()
+        val p = s.connectOne(models = arrayOf("plain"))
+        val id = s.member(p, "plain")
+        assertTrue(s.saveGroup(ModelGroup("g", "g", members = listOf(GroupMember(id)))))
+        assertTrue(s.choose(ModelRole.Main, RoleChoice.Group("g")))
+        assertTrue(s.choose(ModelRole.Vision, RoleChoice.Model(id)))
+        assertTrue(s.primaryModelFor(ModelRole.Main)!!.capabilities.vision)
+
+        assertTrue(s.setModelVision(p.id, "plain", false))
+        assertFalse(s.primaryModelFor(ModelRole.Main)!!.capabilities.vision)
+    }
+
+    @Test
+    fun visionGroupUsesCurrentOverridesForSelectionAndRouting() {
+        val s = store()
+        val p = s.connectOne(models = arrayOf("eye", "plain"))
+        val eye = s.member(p, "eye", vision = true)
+        val plain = s.member(p, "plain")
+        val group = ModelGroup("g", "g", members = listOf(GroupMember(eye), GroupMember(plain)))
+        assertTrue(s.saveGroup(group))
+        assertTrue(s.choose(ModelRole.Vision, RoleChoice.Group(group.id)))
+
+        assertTrue(s.setModelVision(p.id, "eye", false))
+        assertFalse(s.groupUsable(group.id, ModelRole.Vision))
+        assertEquals(RoleChoice.Off, s.roles.value.vision)
+        assertNull(s.primaryModelFor(ModelRole.Vision))
+        assertEquals(s.configJson(), s.configFile.readText())
+        assertEquals(RoleChoice.Off, store().roles.value.vision)
+        assertTrue(s.saveGroup(group))
+
+        assertTrue(s.setModelVision(p.id, "plain", true))
+        assertTrue(s.groupUsable(group, ModelRole.Vision))
+        assertTrue(s.choose(ModelRole.Vision, RoleChoice.Group(group.id)))
+        val pool = s.primaryModelFor(ModelRole.Vision) as GroupPool
+        assertEquals(listOf(false, true), pool.members.map { it.model.capabilities.vision })
+        assertTrue(s.saveGroup(group.copy(members = listOf(GroupMember(plain)))))
     }
 
     @Test
@@ -128,7 +168,7 @@ class ProviderStoreGroupTest {
         assertTrue(s.setModelContext(a, ModelContextSettings(windowTokens = 1_000_000)))
         assertTrue(s.saveGroup(ModelGroup("g", "g", members = listOf(GroupMember(a), GroupMember(b)))))
         assertTrue(s.choose(ModelRole.Main, RoleChoice.Group("g")))
-        val pool = s.modelFor(ModelRole.Main) as GroupPool
+        val pool = s.primaryModelFor(ModelRole.Main) as GroupPool
         assertEquals(1_000_000, pool.members[0].model.capabilities.contextTokens)
         assertEquals(64_000, pool.members[1].model.capabilities.contextTokens)
     }

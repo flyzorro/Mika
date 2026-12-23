@@ -2,7 +2,9 @@ package com.wangzan101.mika.core.model.usage
 
 import com.wangzan101.mika.core.agent.ContextBuilder
 import com.wangzan101.mika.core.agent.ContextKind
-import com.wangzan101.mika.core.agent.TokenEstimate
+import com.wangzan101.mika.core.model.TokenEstimate
+import com.wangzan101.mika.core.frontdesk.DeskBackground
+import com.wangzan101.mika.core.frontdesk.LlmBrain
 import com.wangzan101.mika.core.model.Author
 import com.wangzan101.mika.core.model.Message
 import com.wangzan101.mika.core.model.Part
@@ -43,13 +45,31 @@ data class RequestComposition(
                                 (it == ContextKind.RuntimeState && part === message.parts.last() && message.parts.size > 1)
                         }
                         when (kind) {
-                            ContextKind.Memory, ContextKind.AppKnowledge, ContextKind.SiteKnowledge, ContextKind.SkillsIndex, ContextKind.ScreenMap -> references += size
+                            ContextKind.Memory, ContextKind.AppKnowledge, ContextKind.SiteKnowledge, ContextKind.SkillsIndex, ContextKind.ScreenMap, ContextKind.MiniApps -> references += size
                             ContextKind.UserScreen -> toolsAndMedia += size
-                            ContextKind.Notice, ContextKind.Channel, ContextKind.RuntimeState, ContextKind.Observed, ContextKind.DeskNote -> runtime += size
+                            ContextKind.Notice, ContextKind.Channel, ContextKind.RuntimeState, ContextKind.Observed, ContextKind.DeskNote, ContextKind.TaskSource -> runtime += size
                             ContextKind.PriorTurns -> dialogue += size
-                            null -> when (message.role) {
-                                Role.System -> instructions += size
-                                Role.Tool -> toolsAndMedia += size
+                            null -> when {
+                                message.role == Role.System -> instructions += size
+                                message.role == Role.Tool -> toolsAndMedia += size
+                                message.role == Role.User && message.author == Author.Mika -> {
+                                    when {
+                                        part.text.startsWith(LlmBrain.BACKGROUND_PREFIX) -> {
+                                            // 任务板之后的记忆、小应用两段都算参考资料
+                                            val memoryAt = listOf(DeskBackground.MEMORY_HEADING, DeskBackground.miniAppsHeading())
+                                                .map(part.text::indexOf).filter { it >= 0 }.minOrNull() ?: -1
+                                            if (memoryAt >= 0) {
+                                                runtime += TokenEstimate.of(part.text.substring(0, memoryAt))
+                                                references += TokenEstimate.of(part.text.substring(memoryAt))
+                                            } else {
+                                                runtime += size
+                                            }
+                                        }
+                                        part.text.startsWith(LlmBrain.UPDATE_PREFIX) -> runtime += size
+                                        LlmBrain.isLateResultNote(part.text) -> toolsAndMedia += size
+                                        else -> dialogue += size
+                                    }
+                                }
                                 else -> dialogue += size
                             }
                         }
@@ -84,7 +104,7 @@ class ConversationMeter(private val update: ((ConversationUsage) -> Conversation
     fun record(usage: Usage?, attempts: Int) = update { it.add(usage, attempts) }
     fun request(composition: RequestComposition) = update { it.copy(latest = composition) }
 
-    /** Set only at the primary agent's call site. Auxiliary calls still contribute tokens. */
+    /** Set at primary agent and user-facing front desk call sites. Auxiliary calls still contribute tokens. */
     internal class MainRequest(val step: Int) : AbstractCoroutineContextElement(Key) {
         companion object Key : CoroutineContext.Key<MainRequest>
     }

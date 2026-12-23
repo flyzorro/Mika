@@ -1,5 +1,6 @@
 package com.wangzan101.mika.calls
 
+import com.wangzan101.mika.core.assembly.DeskToolIndex
 import com.wangzan101.mika.core.frontdesk.DeskPersona
 import com.wangzan101.mika.core.frontdesk.DeskPrompt
 import com.wangzan101.mika.core.frontdesk.DeskToolSet
@@ -24,15 +25,13 @@ data class VolcRealtimeConfig(
     val protocol: CallVoiceProtocol = CallVoiceProtocol.VOLC_DUPLEX,
     /** [agentTools] 时前台说明用的人格(称呼和人格层),和聊天里的前台同一套。 */
     val deskPersona: DeskPersona = DeskPersona(),
+    /** [enablePhoneDtmf] 时电话工具说明用的语言,跟通话提示同一种;null 按中文(见 [CallPolicy.isChineseLanguage])。 */
+    val languageTag: String? = null,
 ) {
     init {
         require(systemPrompt.length <= MAX_PROMPT_CHARS) { "Realtime system prompt is too long" }
         require(speaker.isNotBlank() && speaker.length <= 128) { "Invalid realtime speaker" }
         require(model.isNotBlank() && model.length <= 128 && model.all { it.code in 33..126 }) { "Invalid realtime model" }
-        // 能加 system 文字项的那套实时协议不注册前台工具:直接报错,免得每句请求都被悄悄丢掉
-        require(!(agentTools && protocol == CallVoiceProtocol.OPENAI_REALTIME)) {
-            "agentTools requires the VOLC_DUPLEX realtime protocol"
-        }
     }
 
     companion object {
@@ -52,7 +51,12 @@ internal object VolcRealtimeProtocol {
     const val CHUNK_BYTES = 640 // 20 ms of 16 kHz mono s16le.
     const val MAX_INPUT_BYTES = 5 * CHUNK_BYTES
     const val MAX_FRAME_CHARS = 72 * 1024
-    private const val MAX_OUTPUT_BYTES = OUTPUT_RATE * 2 // At most one second in one packet.
+    const val MAX_OUTPUT_BYTES = OUTPUT_RATE * 2 // At most one second in one packet.
+    // Self-hosted OpenAI-compatible servers (LocalAI) send a whole reply in one delta and repeat it in response.done.
+    const val OPENAI_MAX_FRAME_CHARS = 16 * 1024 * 1024
+    const val OPENAI_MAX_OUTPUT_BYTES = OUTPUT_RATE * 2 * 300
+    // OpenAI-protocol servers generate audio faster than real time (LocalAI: whole reply at once), so a reply piles up ahead of playback.
+    const val OPENAI_MAX_PENDING_BYTES = OPENAI_MAX_OUTPUT_BYTES
 
     const val SESSION_CREATED = "session.created"
     const val SESSION_UPDATED = "session.updated"
@@ -84,7 +88,10 @@ internal object VolcRealtimeProtocol {
             put("model", config.model)
             // 前台说明在前,开场时的任务板(若有)接在后面。
             val instructions = if (config.agentTools) {
-                listOf(DeskPrompt.user(spoken = true, persona = config.deskPersona), config.systemPrompt).filter { it.isNotBlank() }.joinToString("\n\n")
+                listOf(
+                    DeskPrompt.user(spoken = true, persona = config.deskPersona, toolIndex = DeskToolIndex.text),
+                    config.systemPrompt,
+                ).filter { it.isNotBlank() }.joinToString("\n\n")
             } else {
                 config.systemPrompt
             }
@@ -115,34 +122,38 @@ internal object VolcRealtimeProtocol {
     fun enableTools(eventId: String, config: VolcRealtimeConfig): String = message("session.update", eventId) {
         putJsonObject("session") {
             put("tools", JsonArray(mutableListOf<kotlinx.serialization.json.JsonElement>().apply {
-                if (config.enablePhoneDtmf) addAll(phoneCallTools())
+                if (config.enablePhoneDtmf) addAll(phoneCallTools(config.languageTag))
                 if (config.agentTools) addAll(DeskTools.specs(DeskToolSet.User))
             }))
         }
     }
 
-    fun phoneTools() = JsonArray(listOf(buildJsonObject {
-        put("type", "function")
-        put("name", DTMF_FUNCTION)
-        put("description", "在电话语音菜单明确要求按键时，发送真正的电话DTMF按键；说出数字不能代替按键。仅按本次任务和听到的菜单选择，不猜测密码或验证码。等待工具结果，失败时不得声称按键成功。")
-        putJsonObject("parameters") {
-            put("type", "object")
-            putJsonObject("properties") {
-                putJsonObject("digits") {
-                    put("type", "string")
-                    put("pattern", "^[0-9*#]{1,32}$")
-                    put("minLength", 1)
-                    put("maxLength", MAX_DTMF_DIGITS)
-                    put("description", "按顺序发送的电话按键，只能含0-9、*、#，最多32个。")
+    /** 拨号键工具;说明跟这通电话的语言走:中文通话用中文,其他语言用英文。 */
+    fun phoneTools(languageTag: String? = null): JsonArray {
+        val chinese = CallPolicy.isChineseLanguage(languageTag)
+        return JsonArray(listOf(buildJsonObject {
+            put("type", "function")
+            put("name", DTMF_FUNCTION)
+            put("description", if (chinese) "在电话语音菜单明确要求按键时，发送真正的电话DTMF按键；说出数字不能代替按键。仅按本次任务和听到的菜单选择，不猜测密码或验证码。等待工具结果，失败时不得声称按键成功。" else "Send real telephone DTMF keypad tones when an automated phone menu explicitly asks for keypad input; speaking digits aloud cannot replace keypad tones. Only choose options matching the current task and heard menu, never guess passwords or verification codes, and wait for the tool result without claiming success on failure.")
+            putJsonObject("parameters") {
+                put("type", "object")
+                putJsonObject("properties") {
+                    putJsonObject("digits") {
+                        put("type", "string")
+                        put("pattern", "^[0-9*#]{1,32}$")
+                        put("minLength", 1)
+                        put("maxLength", MAX_DTMF_DIGITS)
+                        put("description", if (chinese) "按顺序发送的电话按键，只能含0-9、*、#，最多32个。" else "Sequential telephone keypad digits to send; only 0-9, *, and # are allowed, up to 32 characters.")
+                    }
                 }
+                put("required", JsonArray(listOf(JsonPrimitive("digits"))))
+                put("additionalProperties", false)
             }
-            put("required", JsonArray(listOf(JsonPrimitive("digits"))))
-            put("additionalProperties", false)
-        }
-    }))
+        }))
+    }
 
     /** 运营商电话里的整套工具:拨号键 + 电话前台(只有请示主人)。 */
-    fun phoneCallTools() = JsonArray(phoneTools() + DeskTools.specs(DeskToolSet.Phone))
+    fun phoneCallTools(languageTag: String? = null) = JsonArray(phoneTools(languageTag) + DeskTools.specs(DeskToolSet.Phone))
 
     fun toolResults(eventId: String, results: List<Pair<String, JsonObject>>): String =
         message("conversation.item.create", eventId) {
@@ -182,7 +193,7 @@ internal object VolcRealtimeProtocol {
 
     /**
      * Argument envelopes are tool-sized: a DTMF batch is tiny; tools carrying the user's words get a full utterance
-     * plus the other fields (title, note), all possibly sent as `\uXXXX` escapes. The words alone are checked
+     * plus the other fields (title, note, result_of), all possibly sent as `\uXXXX` escapes. The words alone are checked
      * against [MAX_UTTERANCE_CHARS] after parsing, so a near-limit utterance is never lost to the envelope.
      */
     fun maxArgumentCharsFor(name: String?): Int = when (name) {
@@ -191,7 +202,7 @@ internal object VolcRealtimeProtocol {
     }
 
     /** One escaped character takes at most six (`\uXXXX`); the rest covers keys, quotes and separators. */
-    private const val MAX_WORDS_ARGUMENT_CHARS = (MAX_UTTERANCE_CHARS + 2 * MAX_FUNCTION_ARGUMENT_CHARS) * 6 + MAX_FUNCTION_ARGUMENT_CHARS
+    private const val MAX_WORDS_ARGUMENT_CHARS = (MAX_UTTERANCE_CHARS + 3 * MAX_FUNCTION_ARGUMENT_CHARS) * 6 + MAX_FUNCTION_ARGUMENT_CHARS
 
     fun greeting(eventId: String, text: String): String = message("speech_text_buffer.commit", eventId) {
         put("text", text)
@@ -212,8 +223,8 @@ internal object VolcRealtimeProtocol {
         payload()
     }.toString()
 
-    fun parse(text: String): JsonObject? {
-        if (text.length > MAX_FRAME_CHARS) return null
+    fun parse(text: String, maxChars: Int = MAX_FRAME_CHARS): JsonObject? {
+        if (text.length > maxChars) return null
         return try {
             (Json.parseToJsonElement(text) as? JsonObject)?.takeIf { !it.string("type").isNullOrBlank() }
         } catch (_: IllegalArgumentException) {
@@ -221,11 +232,11 @@ internal object VolcRealtimeProtocol {
         }
     }
 
-    fun pcm(frame: JsonObject): ByteArray? {
+    fun pcm(frame: JsonObject, maxBytes: Int = MAX_OUTPUT_BYTES): ByteArray? {
         val base64 = frame.string("delta") ?: return null
-        if (base64.length > (MAX_OUTPUT_BYTES + 2) / 3 * 4) return null
+        if (base64.length > (maxBytes + 2) / 3 * 4) return null
         return try {
-            Base64.getDecoder().decode(base64).takeIf { it.size <= MAX_OUTPUT_BYTES && it.size % 2 == 0 }
+            Base64.getDecoder().decode(base64).takeIf { it.size <= maxBytes && it.size % 2 == 0 }
         } catch (_: IllegalArgumentException) {
             null
         }
