@@ -4,7 +4,6 @@ import android.text.format.DateFormat as AndroidDateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.selection.selectable
@@ -15,7 +14,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
@@ -23,10 +21,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wangzan101.mika.R
@@ -40,36 +39,31 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import com.wangzan101.mika.chat.ui.sourceLabel
 import com.wangzan101.mika.memory.ui.Row
 
-internal val LibraryTitleStyle = MikaType.LargeTitle.copy(fontWeight = FontWeight.SemiBold, letterSpacing = (-0.4).sp)
-
-/** 文件库顶栏:返回、左对齐大标题、右边「多选」胶囊。 */
+/** 文件库顶栏:和其它页面一样,左边返回、标题居中、右边「多选」。 */
 @Composable
 internal fun LibraryTopBar(canSelect: Boolean, working: Boolean, onBack: () -> Unit, onSelect: () -> Unit) {
     val c = MikaTheme.colors
-    Row(
-        Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)
-            .heightIn(min = 64.dp).padding(start = 4.dp, end = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        BarIconButton(MikaIcons.Back, stringResource(R.string.back), onBack)
+    val enabled = canSelect && !working
+    Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars).height(60.dp)) {
         Text(
-            stringResource(R.string.file_library_title), Modifier.weight(1f).padding(start = 4.dp),
-            style = LibraryTitleStyle, color = c.ink, maxLines = 1,
+            stringResource(R.string.file_library_title), Modifier.align(Alignment.Center).padding(horizontal = 92.dp),
+            style = MikaType.Title, color = c.ink, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         Row(
-            Modifier.clip(MikaShapes.Chip).background(c.fill)
-                .clickable(enabled = canSelect && !working, role = Role.Button, onClick = onSelect)
-                .testTag("file-library-select")
-                .alpha(if (canSelect && !working) 1f else 0.4f)
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+            Modifier.fillMaxSize().padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Icon(MikaIcons.ListChecks, null, Modifier.size(17.dp), tint = c.ink2)
-            Text(stringResource(R.string.file_library_select), style = MikaType.Label, color = c.ink2)
+            BarIconButton(MikaIcons.Back, stringResource(R.string.back), onBack)
+            TextButton(
+                onClick = onSelect, enabled = enabled,
+                contentPadding = PaddingValues(horizontal = 12.dp),
+                modifier = Modifier.testTag("file-library-select"),
+            ) {
+                Text(stringResource(R.string.file_library_select), style = MikaType.Body, color = if (enabled) c.ink else c.ink3)
+            }
         }
     }
 }
@@ -117,9 +111,9 @@ internal fun LibrarySelectionTopBar(
     }
 }
 
-/** 筛选胶囊:描边圆角、内容宽度;展开时浮出一张圆角菜单,选中项用强调色和勾标出。 */
+/** 整列可点,长标题只省略文字,保留下拉箭头。 */
 @Composable
-internal fun LibraryFilterPill(
+internal fun LibraryFilter(
     label: String,
     active: Boolean,
     expanded: Boolean,
@@ -129,27 +123,32 @@ internal fun LibraryFilterPill(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = MikaTheme.colors
-    val shape = RoundedCornerShape(MikaRadius.Bubble)
-    Box(modifier) {
+    val highlighted = active || expanded
+    Box(
+        modifier.heightIn(min = 48.dp).clip(MikaShapes.Chip)
+            .clickable(role = Role.Button, onClick = onToggle)
+            .semantics { selected = active }
+            .padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
         Row(
-            Modifier.heightIn(min = 40.dp).clip(shape)
-                .border(1.dp, if (active || expanded) c.accent.copy(alpha = 0.55f) else c.edge, shape)
-                .background(if (expanded) c.fill else Color.Transparent)
-                .clickable(role = Role.Button, onClick = onToggle)
-                .padding(start = 14.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
                 label, Modifier.weight(1f, fill = false),
-                style = MikaType.Caption, color = if (active) c.accent else c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = if (highlighted) MikaType.Label else MikaType.Caption,
+                color = if (highlighted) c.accent else c.ink2,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
-            Icon(MikaIcons.Chevron, null, Modifier.size(13.dp).rotate(90f), tint = if (active) c.accent else c.ink3)
+            Icon(
+                MikaIcons.Chevron, null, Modifier.size(14.dp).rotate(if (expanded) -90f else 90f),
+                tint = if (highlighted) c.accent else c.ink3,
+            )
         }
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = onDismiss,
-            offset = DpOffset(0.dp, 6.dp),
             shape = MikaShapes.Card,
             containerColor = c.surface,
             tonalElevation = 0.dp,
@@ -175,7 +174,7 @@ internal fun FilterMenuItem(label: String, selected: Boolean, onClick: () -> Uni
     ) {
         Text(
             label, Modifier.weight(1f), style = MikaType.Body,
-            color = if (selected) c.accent else c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            color = if (selected) c.accent else c.ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
         if (selected) Icon(MikaIcons.Check, null, Modifier.size(16.dp), tint = c.accent)
         else Spacer(Modifier.size(16.dp))
@@ -291,7 +290,7 @@ internal fun LibraryFileRow(
                     Modifier.width(56.dp).height(48.dp).clip(MikaShapes.Tile).clickable(enabled = !working, onClick = onOpen),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(stringResource(R.string.file_library_preview), style = MikaType.Label, color = c.accent)
+                    Text(stringResource(R.string.file_library_preview), style = MikaType.Label, color = c.ink)
                 }
             } else {
                 Box(

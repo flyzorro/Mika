@@ -41,14 +41,19 @@ internal object MainScreenSpill {
     /** 开到了用户正在主屏上用着的那个 App 里:不动它,告诉模型。 */
     data class InUse(override val arrival: Arrival) : Verdict
 
-    /** 主屏上的这次事件能证明用户在亲手操作;系统触摸事件不要求 App 另发控件点击事件。 */
+    /** 主屏上的这次事件能证明用户在亲手操作;系统触摸与文字输入事件不要求 App 另发控件点击事件。 */
     fun isUserTap(eventType: Int): Boolean = when (eventType) {
         AccessibilityEvent.TYPE_VIEW_CLICKED,
         AccessibilityEvent.TYPE_VIEW_LONG_CLICKED,
+        AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED,
         AccessibilityEvent.TYPE_TOUCH_INTERACTION_START,
         -> true
         else -> false
     }
+
+    /** 动作开始前或晚到外溢检查(lateSpill)期间主屏交互计数变过:归属说不清,保守不拉回。 */
+    fun userActive(userActiveBefore: Boolean, baselineInteractions: Long, currentInteractions: Long): Boolean =
+        userActiveBefore || (baselineInteractions >= 0 && currentInteractions != baselineInteractions)
 
     /**
      * [since] 动作开始的时刻,[windowMs] 之后冒出来的不算这个动作的;[topBefore] 动作开始时主屏最上面的任务;
@@ -66,10 +71,12 @@ internal object MainScreenSpill {
         userActiveBefore: Boolean = false,
     ): List<Verdict> {
         val ordered = arrivals.sortedBy { it.at }
-        val homeReturns = ordered.filter { it.packageName in homePackages }.map { it.at }
+        val navReturns = ordered
+            .filter { (it.packageName in homePackages || !it.standard) && (it.from == NEW || it.from == MAIN) }
+            .map { it.at }
         val out = LinkedHashMap<Int, Verdict>()
         for (a in ordered) {
-            val v = verdict(a, since, windowMs, topBefore, excluded, userTaps, homeReturns, userActiveBefore) ?: continue
+            val v = verdict(a, since, windowMs, topBefore, excluded, userTaps, navReturns, userActiveBefore) ?: continue
             out.remove(a.taskId)
             out[a.taskId] = v
         }
@@ -122,6 +129,25 @@ internal object MainScreenSpill {
     fun authenticatorUi(pkg: String, authenticators: Set<String>, hasLauncher: Boolean): Boolean =
         pkg in authenticators && !hasLauncher
 
+    /** 系统记的最后一次启动(`dumpsys activity starter` 的 mLastStarter):启动的包、由哪个包启动。 */
+    data class LastStart(val packageName: String, val launchedFrom: String?)
+
+    /** 从 `dumpsys activity starter` 的输出里读最后一次启动;读不出为 null。纯逻辑。 */
+    fun lastStart(dump: String): LastStart? {
+        val block = dump.substringAfter("mLastStarter:", "").substringAfter("mStartActivity:", "")
+        if (block.isEmpty()) return null
+        val pkg = Regex("""\bpackageName=(\S+)""").find(block)?.groupValues?.get(1) ?: return null
+        val from = Regex("""\blaunchedFromPackage=(\S+)""").find(block)?.groupValues?.get(1)?.takeIf { it != "null" }
+        return LastStart(pkg, from)
+    }
+
+    /**
+     * 要往回拉的 App 是不是用户自己从桌面、通知栏、最近任务一类系统入口([launchSurfaces])打开的:系统记的最后一次启动
+     * 正是它、由入口启动。是就不拉。这是正面证据,不靠入口有没有发点击事件(有的桌面点图标不发,#1049)。纯逻辑。
+     */
+    fun userLaunched(pkg: String, last: LastStart?, launchSurfaces: Set<String>): Boolean =
+        last != null && last.packageName == pkg && last.launchedFrom in launchSurfaces
+
     private fun verdict(
         a: Arrival,
         since: Long,
@@ -137,7 +163,7 @@ internal object MainScreenSpill {
         if (!a.standard || pkg in excluded) return null
         if (a.from != NEW && a.from != MAIN) return null
         if (a.now != MAIN) return null
-        // 用户先回主屏桌面，再从桌面或通知栏打开 App：这条导航链不依赖控件是否另发点击事件
+        // 用户先回主屏桌面或经最近任务等非标准系统导航面打开 App：这条导航链不依赖控件是否另发点击事件
         if (homeReturns.any { it in since..a.at }) return null
         if (userTaps.any { it.at in since..a.at }) return null
         // 动作开始前用户刚在主屏上动过手(两次动作之间,只有计数、没有具体时刻):这次冒出来的说不清是谁开的,

@@ -49,6 +49,20 @@ class GeminiModelTest {
         assertEquals("gk", req.getHeader("x-goog-api-key"))
     }
 
+    @Test fun baseUrlEndingInV1betaIsNotDoubled() = runTest {
+        server.enqueue(ok(cand("""[{"text":"ok"}]""")))
+        GeminiModel(server.url("/google/v1beta/").toString(), "gk", "gemini-x", Capabilities(true, false, 1000000, false), OkHttpClient())
+            .complete("s", user, emptyList())
+        assertEquals("/google/v1beta/models/gemini-x:generateContent", server.takeRequest().path)
+    }
+
+    @Test fun streamingBaseUrlEndingInV1betaIsNotDoubled() = runTest {
+        server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: " + cand("""[{"text":"ok"}]""") + "\n\n"))
+        GeminiModel(server.url("/google/v1beta/").toString(), "gk", "gemini-x", Capabilities(true, false, 1000000, false), OkHttpClient())
+            .completeStreaming("s", user, emptyList()) {}
+        assertEquals("/google/v1beta/models/gemini-x:streamGenerateContent?alt=sse", server.takeRequest().path)
+    }
+
     /** 密钥被拒的回调要带上 HTTP 状态码(接线处据此区分 429 冷却与 401/403 耗尽),并就地换下一把 key 重试。 */
     @Test fun keyRejectionCallbackCarriesStatusAndRotates() = runTest {
         server.enqueue(MockResponse().setResponseCode(403).setBody("""{"error":{"message":"permission denied"}}"""))
@@ -59,7 +73,7 @@ class GeminiModelTest {
             server.url("/").toString().trimEnd('/'), "gk-static", "gemini-x",
             Capabilities(true, false, 1000000, false), OkHttpClient(),
             keySupplier = { keys.removeFirstOrNull() },
-            onKeyRejected = { key, retryMs, status -> rejected += Triple(key, retryMs, status) },
+            keyLedger = { key, retryMs, status -> rejected += Triple(key, retryMs, status) },
         )
         val r = m.complete("s", user, emptyList())
         assertEquals(listOf(Triple("gk-bad", null, 403)), rejected)
@@ -195,7 +209,20 @@ class GeminiModelTest {
         assertTrue(errorOf(404, err(404, "NOT_FOUND", "Gemini x is no longer available.")) is ModelError.ModelNotAvailable)
         assertEquals("models/x not found", (errorOf(404, err(404, "NOT_FOUND", "models/x not found")) as ModelError.ModelNotFound).detail)
         assertTrue(errorOf(403, err(403, "PERMISSION_DENIED", "Your project does not have access to model x")) is ModelError.ModelNotAvailable)
+        // 失效的 Key:400 + API_KEY_INVALID,按鉴权失败处理(坏 Key 才会被耗尽)
+        assertTrue(errorOf(400, err(400, "INVALID_ARGUMENT", "API key not valid. Please pass a valid API key.")) is ModelError.Auth)
         assertEquals(503, (errorOf(503, err(503, "UNAVAILABLE", "busy")) as ModelError.Server).status)
+    }
+
+    @Test fun onlyGeminiInvalidKeyBodiesCountAsInvalidKeys() {
+        val keyed = """{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID"}]}}"""
+        assertTrue(ModelHttp.isGeminiInvalidKey(400, keyed))
+        assertTrue(ModelHttp.isGeminiInvalidKey(400, """{"error":{"message":"API key not valid."}}"""))
+        // 别的 400、别的状态码都不算
+        assertFalse(ModelHttp.isGeminiInvalidKey(400, """{"error":{"code":400,"message":"Invalid value at 'contents'","status":"INVALID_ARGUMENT"}}"""))
+        assertFalse(ModelHttp.isGeminiInvalidKey(400, "Bad Request"))
+        assertFalse(ModelHttp.isGeminiInvalidKey(401, keyed))
+        assertFalse(ModelHttp.isGeminiInvalidKey(403, keyed))
     }
 
     @Test fun usage() = runTest {
@@ -207,7 +234,7 @@ class GeminiModelTest {
         server.enqueue(ok(cand("""[{"text":"x"}]""", "MAX_TOKENS")))
         assertEquals(StopReason.MaxTokens, model().complete("s", user, emptyList()).stopReason)
         server.enqueue(ok(cand("""[{"text":"x"}]""", "SAFETY")))
-        assertEquals(StopReason.Other, model().complete("s", user, emptyList()).stopReason)
+        try { model().complete("s", user, emptyList()); fail() } catch (e: ModelError) { assertTrue(e is ModelError.ContentRefused) }
         server.enqueue(ok("""{"candidates":[{"finishReason":"SAFETY"}]}"""))
         try { model().complete("s", user, emptyList()); fail() } catch (e: ModelError) { assertTrue(e is ModelError.ContentRefused) }
         server.enqueue(ok("""{"promptFeedback":{"blockReason":"SAFETY"}}"""))
@@ -267,5 +294,101 @@ class GeminiModelTest {
         assertEquals(InterruptedHistory.PARTIAL, modelParts[0].str("text"))
         val texts = contents[2].arr("parts").map { it.jsonObject.str("text") }
         assertEquals(listOf(InterruptedHistory.STEER, InterruptedHistory.RUNTIME), texts)
+    }
+
+    @Test fun sanitizesExtendedKeywordsCombinatorsAndMalformedContainers() = runTest {
+        server.enqueue(ok(cand("""[]""")))
+        val schema = """
+            {
+              "type": "object",
+              "${'$'}schema": "https://json-schema.org/draft/2020-12/schema",
+              "definitions": {"A": {"type": "string"}},
+              "title": "RootTitle",
+              "properties": {
+                "nullableText": {"type": ["string", "null"], "default": "fallback", "minLength": 1},
+                "nullScalar": {"type": "null"},
+                "nullableUnion": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+                "kind": {"const": "page"},
+                "countConst": {"const": 42},
+                "defaultObj": {"type": "string", "default": {"nestedKey": "v"}},
+                "tags": {"type": "array"},
+                "emptyObj": {"type": "object", "properties": {}},
+                "strWithProps": {"type": "string", "properties": {"ignored": {"type": "string"}}, "required": ["ignored"]},
+                "nested": {"oneOf": [{"type": "string"}], "${'$'}comment": "x", "examples": ["a"]}
+              },
+              "required": ["nullableText", "kind"]
+            }
+        """.trimIndent()
+        model().complete("s", user, listOf(ToolSpec("t", "d", schema)))
+        val p = sentBody().arr("tools")[0].jsonObject.arr("functionDeclarations")[0].jsonObject.obj("parameters")
+        assertFalse(p.containsKey("\$schema"))
+        assertFalse(p.containsKey("definitions"))
+        assertEquals("RootTitle", p.str("title"))
+        val props = p.obj("properties")
+        val nullableText = props.obj("nullableText")
+        assertEquals("string", nullableText.str("type"))
+        assertEquals("true", nullableText["nullable"]!!.jsonPrimitive.content)
+        assertEquals("fallback", nullableText.str("default"))
+        assertEquals("1", nullableText["minLength"]!!.jsonPrimitive.content)
+        val nullScalar = props.obj("nullScalar")
+        assertEquals("string", nullScalar.str("type"))
+        assertEquals("true", nullScalar["nullable"]!!.jsonPrimitive.content)
+        val nullableUnion = props.obj("nullableUnion")
+        assertEquals("integer", nullableUnion.str("type"))
+        assertEquals("true", nullableUnion["nullable"]!!.jsonPrimitive.content)
+        assertFalse(nullableUnion.containsKey("anyOf"))
+        val kind = props.obj("kind")
+        assertEquals("string", kind.str("type"))
+        assertFalse(kind.containsKey("const"))
+        assertEquals("page", kind.arr("enum")[0].jsonPrimitive.content)
+        val countConst = props.obj("countConst")
+        assertEquals("integer", countConst.str("type"))
+        assertFalse(countConst.containsKey("enum"))
+        val defaultObj = props.obj("defaultObj")
+        assertEquals("v", defaultObj.obj("default").str("nestedKey"))
+        val tags = props.obj("tags")
+        assertEquals("string", tags.obj("items").str("type"))
+        val emptyObj = props.obj("emptyObj")
+        assertEquals("object", emptyObj.str("type"))
+        assertFalse(emptyObj.containsKey("properties"))
+        val strWithProps = props.obj("strWithProps")
+        assertFalse(strWithProps.containsKey("properties"))
+        assertFalse(strWithProps.containsKey("required"))
+        val nested = props.obj("nested")
+        assertEquals("string", nested.str("type"))
+        assertFalse(nested.containsKey("oneOf"))
+        assertFalse(nested.containsKey("\$comment"))
+        assertFalse(nested.containsKey("examples"))
+    }
+
+    // do_steps 的 steps[].args、read_script 的 args 都是不写 properties 的「任意键值」object;
+    // 降成 string 后模型会传字符串,工具按「必须是对象」拒掉
+    @Test fun freeFormNestedObjectsStayObjects() = runTest {
+        server.enqueue(ok(cand("""[]""")))
+        val schema = """
+            {
+              "type": "object",
+              "properties": {
+                "steps": {"type": "array", "items": {"type": "object", "properties": {
+                  "tool": {"type": "string"},
+                  "args": {"type": "object", "description": "arguments for the tool"}
+                }, "required": ["tool"]}},
+                "choice": {"oneOf": [{"type": "string"}, {"type": "integer"}]},
+                "pointer": {"${'$'}ref": "#/${'$'}defs/A"},
+                "anything": {"description": "no type"}
+              }
+            }
+        """.trimIndent()
+        model().complete("s", user, listOf(ToolSpec("t", "d", schema)))
+        val props = sentBody().arr("tools")[0].jsonObject.arr("functionDeclarations")[0].jsonObject
+            .obj("parameters").obj("properties")
+        val args = props.obj("steps").obj("items").obj("properties").obj("args")
+        assertEquals("object", args.str("type"))
+        assertEquals("arguments for the tool", args.str("description"))
+        val choice = props.obj("choice")
+        assertFalse(choice.containsKey("oneOf"))
+        assertEquals(listOf("string", "integer"), choice.arr("anyOf").map { it.jsonObject.str("type") })
+        assertEquals("string", props.obj("pointer").str("type"))
+        assertFalse(props.obj("anything").containsKey("type"))
     }
 }

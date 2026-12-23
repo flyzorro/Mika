@@ -1,6 +1,8 @@
 package com.wangzan101.mika.core.tool
 
 import com.wangzan101.mika.core.learn.knowledge.Link
+import com.wangzan101.mika.core.miniapp.PageValues
+import com.wangzan101.mika.core.learn.knowledge.KnowledgeEntry
 import com.wangzan101.mika.core.screen.observation.CORE_SOURCE
 import com.wangzan101.mika.core.screen.observation.ObsKind
 import com.wangzan101.mika.core.screen.observation.Observation
@@ -100,8 +102,10 @@ class ToolDispatcher internal constructor(
      * 开局预先展开:上一轮用过的组([previous]),和能力按这次的话认为一定用得上的(带着工作区里的文件时的沙箱,见 [Capability.preload])。
      * 返回展开了的组。
      */
-    fun preload(task: String, previous: Collection<String>): List<String> =
-        capabilities.filter { it.folds && (it.id in previous || it.preload(task)) }.map { it.id }.filter(::expand)
+    fun preload(task: String, previous: Collection<String>): List<String> {
+        val words = PageValues.plain(task)
+        return capabilities.filter { it.folds && (it.id in previous || it.preload(words)) }.map { it.id }.filter(::expand)
+    }
 
     /** 用户这句话去掉各能力的说明(见 [Capability.userWords]);他这次打的字还要再去掉引用和附件行,见 [com.wangzan101.mika.core.agent.UserWords.typed]。 */
     fun userWords(text: String): String = capabilities.fold(text) { t, c -> c.userWords(t) }
@@ -186,6 +190,9 @@ class ToolDispatcher internal constructor(
 
     /** 自己不动界面、里面的动作一个个经执行入口回来(页面脚本)。 */
     fun composite(name: String): Boolean = registry.declared(name)?.composite == true
+
+    /** 见 [AgentTool.boundedInside]。 */
+    fun boundedInside(name: String): Boolean = registry.declared(name)?.boundedInside == true
 
     /** 不可逆判定按什么看这个工具的目标;只有声明为 External 的工具有。 */
     fun gateTarget(name: String): GateTarget? = registry.declared(name)?.takeIf { it.risk == Risk.External }?.gateTarget
@@ -394,6 +401,9 @@ class ToolDispatcher internal constructor(
             trust = com.wangzan101.mika.core.screen.observation.Trust.Untrusted))
     }
 
+    /** 任务结束:各能力放掉任务期间起的东西。 */
+    fun taskEnded() = capabilities.forEach { it.onTaskEnd(ctx) }
+
     fun noteUserAnswer(prompt: String, answer: String) {
         evidenceLog.observe(Observation(ObsKind.UserSaid, "问用户「${prompt.take(200)}」,用户答:$answer", source = CORE_SOURCE))
         capabilities.forEach { it.onUserAnswered(ctx) }
@@ -420,7 +430,7 @@ class ToolDispatcher internal constructor(
     fun portRecord(tool: String, args: JsonObject): JsonObject = surfaces.portRecord(registry.declared(tool), args)
 
     /** 等此刻在用的那个地方稳定下来,最多 [timeoutMs];读不到状态也照常返回。 */
-    suspend fun settle(timeoutMs: Long) = surfaces.settle(timeoutMs)
+    suspend fun settle(timeoutMs: Long, stableRevision: Long? = null) = surfaces.settle(timeoutMs, stableRevision)
 
     /** 此刻在用的那个地方看得到的字(每个元素一条,不登记编号、不改模型手里的东西);读不到为空。 */
     suspend fun visibleText(): List<String> = surfaces.visibleText()
@@ -461,11 +471,17 @@ class ToolDispatcher internal constructor(
         if (back.outcome == HandBackOutcome.complete) capabilities.forEach { it.onUserAnswered(ctx) }
     }
 
+    /** 当前运行无法交给用户接管(无人值守、子任务或通道送达失败):不标记用户接手过,但留给核查器以免误信那一步已办成。 */
+    fun noteTakeoverUnavailable(reason: String) {
+        val tool = ctx.tools.nameOf(Verb.HandToUser) ?: "hand_to_user"
+        evidenceLog.noteTakeover("${stepLabel()} $tool($reason) 无法接管,无人处理", handedOver = false)
+    }
+
     /** 动作清单里的「第 N 步」和循环的轮次一致(批里的几步同属一轮);回放没有轮次。 */
     private fun stepLabel() = if (ctx.currentStep > 0) "第${ctx.currentStep}步" else "回放"
 
     /** 发给主模型的一张图,按 [ModelImage] 统一编码;[screenshotId] 是屏幕画面的回看编号。 */
-    fun modelImage(img: ByteArray, screenshotId: Int?): Part.Image = ModelImage.part(img, imageOps, screenshotId)
+    fun modelImage(img: ByteArray, screenshotId: Int?): Part = ModelImage.part(img, imageOps, screenshotId)
 
     /**
      * 主模型能看图时此刻在用的那个地方的一帧画面和它的编号(可回看);受保护页面、付款页不给,还什么都没打开、拿不到时为 null。
@@ -481,11 +497,17 @@ class ToolDispatcher internal constructor(
 
     /** 打开链接的工具此刻会不会放行这组参数(只看链接规则与参考资料,不执行)。 */
     fun linkAllowed(action: String?, uri: String?, pkg: String?): Boolean =
-        LinkPolicy.check(action, uri, pkg) == null && (action != null || (uri to pkg) in ctx.allowedLinks)
+        LinkPolicy.check(action, uri, pkg) == null && (action != null || ctx.linkListed(uri, pkg))
 
     /** 循环把带链接的参考资料交给模型时登记这些链接。 */
     fun allowLinks(links: List<Link>) {
         links.forEach { ctx.allowedLinks += it.uri to it.packageName }
+    }
+
+    /** 同上,一整份参考资料:逐字列出的链接,加上这个 App 自家站点上的网页链接(由它的包打开)。 */
+    fun allowLinks(e: KnowledgeEntry) {
+        allowLinks(e.links)
+        e.packages.forEach { p -> e.webDomains.forEach { d -> ctx.linkSites += p to d } }
     }
 
     /** 本次任务里 memory_save / memory_edit 写下的(结果卡片显示变更并可撤销)。 */

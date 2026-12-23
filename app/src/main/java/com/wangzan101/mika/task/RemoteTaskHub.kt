@@ -1,9 +1,10 @@
 package com.wangzan101.mika.task
 
+import com.wangzan101.mika.diag.MikaLog
+import com.wangzan101.mika.core.miniapp.PageValues
 import android.content.Context
 import android.database.sqlite.SQLiteException
-import android.util.Log
-import com.wangzan101.mika.chat.SharedFile
+import com.wangzan101.mika.cap.sandbox.SharedFile
 import com.wangzan101.mika.core.agent.FailKind
 import com.wangzan101.mika.core.agent.TaskState
 import com.wangzan101.mika.core.mcp.McpTaskHost
@@ -34,7 +35,8 @@ class RemoteTaskHub(
     private val clock: () -> Long = System::currentTimeMillis,
 ) : McpTaskHost, RemoteTasks, RemoteRunIndex {
     private val receipts by lazy { RemoteTaskReceipts(context) }
-    internal fun migrateUsbOwner(previousOwner: String) = receipts.migrateUsbOwner(previousOwner)
+    /** 旧版按令牌摘要记的任务交给令牌位;USB 和网络令牌各在自己的设置启动时调一次。 */
+    internal fun migrateOwner(previousOwner: String, slot: String) = receipts.migrateOwner(previousOwner, slot)
     private val buses = HashMap<RunId, RunEventBus>()
     /** 同一 request_id 的附件任务必须把查重和单次消费放在同一把稳定锁里;scope() 每次返回新包装,不能拿它当锁。 */
     private val fileStartLock = Any()
@@ -64,7 +66,7 @@ class RemoteTaskHub(
         require(spec.provenance.origin == RunOrigin.Mcp)
         val thread = spec.threadId.takeIf(RemoteTaskService::isConversation)
         val bus = buses.getOrPut(spec.id) { RunEventBus() }
-        try { launch(null, spec.id.value, spec.goal, thread, spec.provenance.attendance) }
+        try { launch(null, spec.id.value, PageValues.plain(spec.goal), thread, spec.provenance.attendance) }
         catch (e: Exception) { buses.remove(spec.id); throw e }
         return McpTaskLink(spec.id, bus) { cancel(spec.id.value) }
     }
@@ -72,7 +74,9 @@ class RemoteTaskHub(
     override fun start(goal: String, conversation: String?, requestId: String?, attachments: List<String>) =
         startOwned(null, goal, conversation, requestId, attachments)
 
-    private fun startOwned(owner: String?, goal: String, conversation: String?, requestId: String?, attachments: List<String>): StartOutcome = try {
+    private fun startOwned(owner: String?, said: String, conversation: String?, requestId: String?, attachments: List<String>): StartOutcome = try {
+        // 电脑交来的字:去掉小应用页面值的标记(从 Mika 拷出去的字可能带着,见 PageValues),不能被当成页面填进来的值
+        val goal = PageValues.plain(said)
         val id = requestId ?: UUID.randomUUID().toString()
         val task = if (attachments.isEmpty()) launch(owner, id, goal, conversation, Attendance.Reachable)
             else startWithFiles(owner, id, goal, conversation, attachments)
@@ -82,7 +86,7 @@ class RemoteTaskHub(
     } catch (e: RemoteTaskError) {
         throw e
     } catch (e: Exception) {
-        Log.w(TAG, "could not start remote task", e)
+        MikaLog.w(TAG, "could not start remote task", e)
         StartOutcome.Refused("Mika could not start the task on the phone. Check its status before trying again.")
     }
 
@@ -118,7 +122,7 @@ class RemoteTaskHub(
     fun claimStart(id: String): Boolean = try {
         receipts.claimStart(id)
     } catch (e: SQLiteException) {
-        Log.e(TAG, "Could not claim remote task", e)
+        MikaLog.e(TAG, "Could not claim remote task", e)
         ended(id, TaskState.Failed("Mika could not record this task's start. Check phone storage.", FailKind.Environment), emptyList())
         false
     }
@@ -141,7 +145,7 @@ class RemoteTaskHub(
     override fun answer(id: String, text: String): Boolean {
         val run = live(id) ?: return false
         if (run.state.value !is TaskState.WaitingInput) return false
-        run.answer(text) {}
+        run.answer(PageValues.plain(text)) {}
         return true
     }
 
@@ -154,7 +158,7 @@ class RemoteTaskHub(
 
     override fun steer(id: String, text: String): String? {
         if (get(id)?.state !is TaskState.Running) return null
-        return live(id)?.steerRemote(text)
+        return live(id)?.steerRemote(PageValues.plain(text))
     }
 
     private fun live(id: String): TaskRun? = runs().firstOrNull { it.mcpExternalId == id }
@@ -174,7 +178,7 @@ class RemoteTaskHub(
     fun rememberRun(taskId: String, runId: String) {
         if (!RunRecordExport.RUN_ID.matches(runId)) return
         try { receipts.rememberRun(taskId, runId) }
-        catch (e: SQLiteException) { Log.w(TAG, "could not remember run id", e) }
+        catch (e: SQLiteException) { MikaLog.w(TAG, "could not remember run id", e) }
     }
 
     private fun current(task: RemoteTask): RemoteTask {
@@ -215,13 +219,13 @@ class RemoteTaskHub(
             unsaved.remove(id)
         } catch (e: SQLiteException) {
             unsaved[id] = result
-            Log.e(TAG, "Could not commit remote task result", e)
+            MikaLog.e(TAG, "Could not commit remote task result", e)
         }
         buses.remove(RunId(id))?.event(RunEvent.State(clock(), "mcp_task_ended", end::class.simpleName.orEmpty()))
     }
 
-    private companion object {
-        const val TAG = "MikaMcp"
+    internal companion object {
+        private const val TAG = "MikaMcp"
         const val LOST_MS = 2 * 60_000L
     }
 }

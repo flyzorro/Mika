@@ -169,7 +169,7 @@ class WechatImageChannelTest {
             val files = fakeFiles(receive = { _, _ -> throw IOException("unreadable") })
             val channel = WechatChannel(store, api(server), log = {}, imageFiles = files,
                 imageFailureText = { "请重新发送图片" }, reportImageFailure = { _, notice ->
-                    assertTrue(store.pending().single().imageFailure)
+                    assertTrue(store.pending().single().noticeOnly)
                     failures += notice
                 })
             channel.start(ChannelInputSink { fail("The caption must not execute without its picture") })
@@ -179,6 +179,25 @@ class WechatImageChannelTest {
             }
             assertEquals(listOf("请重新发送图片"), failures.map { it.text })
             assertTrue(store.pending().isEmpty())
+            assertEquals("next", store.cursor())
+        }
+    }
+
+    @Test fun quotedNonImageProducesUnsupportedNoticeAndNeverStartsCaptionAsTask() = runBlocking {
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val store = store(server)
+            val failures = mutableListOf<Delivery.Notice>()
+            val channel = WechatChannel(store, api(server), log = {}, reportImageFailure = { _, notice -> failures += notice })
+            channel.start(ChannelInputSink { fail("The quoted attachment must not execute as a task") })
+            server.enqueue(json("""{"get_updates_buf":"next","msgs":[{"message_id":"quoted-file","from_user_id":"owner",
+                "message_type":1,"item_list":[{"type":1,"text_item":{"text":"总结一下"},"ref_msg":{"message_item":{"type":3}}}]}]}"""))
+
+            channel.pollOnce()
+
+            assertEquals(1, failures.size)
+            assertTrue(store.pending().isEmpty())
+            assertTrue(store.hasMessage("quoted-file"))
             assertEquals("next", store.cursor())
         }
     }

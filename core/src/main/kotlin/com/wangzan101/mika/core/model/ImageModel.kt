@@ -1,6 +1,8 @@
 package com.wangzan101.mika.core.model
 
-import kotlinx.serialization.json.JsonObject
+import kotlinx.coroutines.ensureActive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
 import java.util.Base64
 
 /**
@@ -170,11 +172,35 @@ internal fun extensionOf(mime: String): String = when (mime.substringAfter('/', 
     else -> "png"
 }
 
-/** 把图片请求的参数摘要成 tracing/用量用的 JSON（multipart 请求也能记一条）。 */
-internal fun imageTracePayload(model: String, request: ImageRequest): JsonObject = kotlinx.serialization.json.buildJsonObject {
-    put("model", kotlinx.serialization.json.JsonPrimitive(model))
-    put("prompt", kotlinx.serialization.json.JsonPrimitive(request.prompt.take(200)))
-    put("aspect", kotlinx.serialization.json.JsonPrimitive(request.aspect.wire))
-    put("count", kotlinx.serialization.json.JsonPrimitive(request.count))
-    if (request.references.isNotEmpty()) put("references", kotlinx.serialization.json.JsonPrimitive(request.references.size))
+/** 有的服务商返回链接:按 http(s)、大小、文件头校验后读进内存。 */
+internal suspend fun downloadImageUrl(http: okhttp3.OkHttpClient, url: String, revisedPrompt: String? = null): GeneratedImage {
+    val parsed = url.toHttpUrlOrNull() ?: throw ImageError.BadImage("image url is not http(s)")
+    if (parsed.scheme != "http" && parsed.scheme != "https") throw ImageError.BadImage("image url is not http(s)")
+    val req = okhttp3.Request.Builder().url(parsed).get().build()
+    return try {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw ModelError.Server(resp.code)
+                val body = resp.body ?: throw ImageError.BadImage("empty image response")
+                val declared = body.contentLength()
+                if (declared > MAX_IMAGE_BYTES) throw ImageError.TooLarge(declared)
+                val out = java.io.ByteArrayOutputStream()
+                body.byteStream().use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_IMAGE_BYTES) throw ImageError.TooLarge(total)
+                        out.write(buf, 0, n)
+                    }
+                }
+                decodeImage(out.toByteArray(), revisedPrompt)
+            }
+        }
+    } catch (e: java.io.IOException) {
+        throw HttpSupport.networkError(http, req, e)
+    }
 }

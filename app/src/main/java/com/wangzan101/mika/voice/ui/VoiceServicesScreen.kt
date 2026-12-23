@@ -1,5 +1,7 @@
 package com.wangzan101.mika.voice.ui
 
+import android.widget.Toast
+import com.wangzan101.mika.voice.ondevice.OnDeviceCatalog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -8,11 +10,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
+import com.wangzan101.mika.ui.components.MikaTextField
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import com.wangzan101.mika.ui.components.MikaDialog
+import com.wangzan101.mika.voice.AsrLanguage
 import com.wangzan101.mika.voice.model.VoiceListRefresh
 import com.wangzan101.mika.voice.model.VoiceModelLists
 import com.wangzan101.mika.voice.model.VoiceModelOrigin
@@ -36,10 +39,12 @@ import androidx.compose.ui.unit.dp
 import com.wangzan101.mika.R
 import com.wangzan101.mika.settings.Provider
 import com.wangzan101.mika.settings.ProviderStore
+import com.wangzan101.mika.settings.VoiceSettings
 import com.wangzan101.mika.ui.components.ButtonKind
 import com.wangzan101.mika.ui.components.ButtonSize
 import com.wangzan101.mika.ui.components.FooterNote
 import com.wangzan101.mika.ui.components.GroupCard
+import com.wangzan101.mika.ui.components.PageIntro
 import com.wangzan101.mika.ui.components.GroupLabel
 import com.wangzan101.mika.ui.components.InputRow
 import com.wangzan101.mika.ui.components.ListRow
@@ -48,6 +53,7 @@ import com.wangzan101.mika.ui.components.PillTone
 import com.wangzan101.mika.ui.components.RowChevron
 import com.wangzan101.mika.ui.components.SegmentedControl
 import com.wangzan101.mika.ui.components.StatusPill
+import com.wangzan101.mika.ui.components.TileTone
 import com.wangzan101.mika.ui.theme.MikaIcons
 import com.wangzan101.mika.ui.theme.MikaTheme
 import com.wangzan101.mika.ui.theme.MikaType
@@ -74,8 +80,23 @@ import com.wangzan101.mika.settings.ui.models.Page
 import com.wangzan101.mika.settings.ui.models.pick
 import com.wangzan101.mika.settings.ui.models.refresh
 import com.wangzan101.mika.settings.ui.models.use
+import com.wangzan101.mika.ui.NavSlide
+import com.wangzan101.mika.ui.rememberPageStates
 
 private enum class PresetKind { Compatible, SelfHosted }
+
+private sealed interface VoiceServicePage {
+    val depth: Int
+    val key: String
+    data object Home : VoiceServicePage { override val depth = 0; override val key = "list" }
+    data class Detail(val serviceId: String) : VoiceServicePage { override val depth = 1; override val key = "detail:$serviceId" }
+    data class Vendor(val vendorId: String, val fromDetail: Boolean) : VoiceServicePage {
+        override val depth = if (fromDetail) 2 else 1
+        override val key = "vendor:$vendorId"
+    }
+    data class Preset(val kind: PresetKind) : VoiceServicePage { override val depth = 1; override val key = "preset:${kind.name}" }
+    data class Result(val refs: List<VoiceModelRef>) : VoiceServicePage { override val depth = 2; override val key = "result" }
+}
 
 /**
  * 「语音服务」: every account voice draws on. Built-in vendors ask for their own fields once and bring all their
@@ -110,25 +131,43 @@ fun VoiceServicesScreen(store: ProviderStore, onBack: () -> Unit, onOpenCustom: 
         listedThisRun.remove(plan.service.id)
     }
     BackHandler(enabled = vendorForm != null || detail != null || preset != null || results != null) { back() }
-    when {
-        results != null -> PresetResult(snapshot, results, viewModel, voiceModels, onDone = {
-            // 存完回到这家服务商的详情,看它带来的全部模型
-            detail = results.firstOrNull()?.serviceId ?: detail
-            saved = null; preset = null; vendorForm = null
-        })
-        preset != null -> PresetForm(requireNotNull(preset), back, ::apply)
-        vendorForm != null -> VoiceVendors.byId(requireNotNull(vendorForm))?.let { VendorForm(it, back, ::apply) } ?: back()
-        detail != null -> {
-            val service = snapshot.services.firstOrNull { it.id == detail }
-            if (service == null) back()
-            else VendorDetail(snapshot, service, voiceModels, back,
-                onChangeKey = VoiceVendors.forService(service.id)?.takeIf { it.builds(service.id) }?.let { vendor -> { vendorForm = vendor.id } } ?: onOpenCustom,
-                onTest = { saved = listOf(encodeRef(it)) })
+    val pageStates = rememberPageStates()
+    val currentPage: VoiceServicePage = when {
+        results != null -> VoiceServicePage.Result(results)
+        preset != null -> VoiceServicePage.Preset(requireNotNull(preset))
+        vendorForm != null -> VoiceServicePage.Vendor(requireNotNull(vendorForm), fromDetail = detail != null)
+        detail != null -> VoiceServicePage.Detail(requireNotNull(detail))
+        else -> VoiceServicePage.Home
+    }
+    NavSlide(currentPage, depth = { it.depth }, states = pageStates, pageKey = { it.key }) { page ->
+        when (page) {
+            is VoiceServicePage.Result -> PresetResult(snapshot, page.refs, viewModel, voiceModels, onDone = {
+                // 存完回到这家服务商的详情,看它带来的全部模型
+                detail = page.refs.firstOrNull()?.serviceId ?: detail
+                saved = null; preset = null; vendorForm = null
+            })
+            is VoiceServicePage.Preset -> PresetForm(page.kind, back, ::apply)
+            is VoiceServicePage.Vendor -> VoiceVendors.byId(page.vendorId)?.let { VendorForm(it, back, ::apply) } ?: back()
+            is VoiceServicePage.Detail -> {
+                val service = snapshot.services.firstOrNull { it.id == page.serviceId }
+                if (service == null) { if (detail == page.serviceId) back() }
+                else VendorDetail(snapshot, service, voiceModels, back,
+                    onChangeKey = VoiceVendors.forService(service.id)?.takeIf { it.builds(service.id) }?.let { vendor -> { vendorForm = vendor.id } } ?: onOpenCustom,
+                    onDelete = {
+                        viewModel.deleteService(service.id) { deleted ->
+                            if (deleted) {
+                                Toast.makeText(context, context.getString(R.string.voice_service_deleted, service.name), Toast.LENGTH_SHORT).show()
+                                back()
+                            }
+                        }
+                    },
+                    onTest = { saved = listOf(encodeRef(it)) })
+            }
+            VoiceServicePage.Home -> ServiceList(
+                snapshot, providers, back,
+                onVendor = { vendorForm = it.id }, onService = { detail = it }, onPreset = { preset = it }, onOpenCustom = onOpenCustom,
+            )
         }
-        else -> ServiceList(
-            snapshot, providers, back,
-            onVendor = { vendorForm = it.id }, onService = { detail = it }, onPreset = { preset = it }, onOpenCustom = onOpenCustom,
-        )
     }
 }
 
@@ -171,11 +210,11 @@ private fun ServiceList(
     val c = MikaTheme.colors
     val own = snapshot.services.filter {
         it.account !is VoiceAccount.ExistingProvider && it.id != SttSelectionController.SYSTEM_STT_SERVICE.id &&
-            it.id != TtsSelectionController.SYSTEM_TTS_REF.serviceId
+            it.id != TtsSelectionController.SYSTEM_TTS_REF.serviceId && it.id != OnDeviceCatalog.SERVICE_ID
     }
     val unconnected = VoiceVendors.all.filter { vendor -> own.none { vendor.owns(it.id) } }
     Page(stringResource(R.string.voice_hub_services), onBack) {
-        Text(stringResource(R.string.voice_vendors_lead), Modifier.padding(top = 4.dp, bottom = 12.dp), style = MikaType.Body, color = c.ink2)
+        PageIntro(stringResource(R.string.voice_vendors_lead))
         GroupLabel(stringResource(R.string.voice_vendors_connected))
         GroupCard {
             ListRow(
@@ -212,15 +251,14 @@ private fun ServiceList(
             }
         }
         GroupLabel(stringResource(R.string.voice_add_advanced))
-        GroupCard {
-            ListRow(MikaIcons.Key, stringResource(R.string.voice_preset_compat), stringResource(R.string.voice_preset_compat_sub), first = true,
+        GroupCard(note = stringResource(R.string.voice_services_footer)) {
+            ListRow(MikaIcons.Key, stringResource(R.string.voice_preset_compat), subtitle = stringResource(R.string.voice_preset_compat_sub), first = true,
                 onClick = { onPreset(PresetKind.Compatible) }, modifier = Modifier.testTag("preset-compat")) { RowChevron() }
-            ListRow(MikaIcons.Key, stringResource(R.string.voice_preset_selfhosted), stringResource(R.string.voice_preset_selfhosted_sub),
+            ListRow(MikaIcons.Key, stringResource(R.string.voice_preset_selfhosted), subtitle = stringResource(R.string.voice_preset_selfhosted_sub),
                 onClick = { onPreset(PresetKind.SelfHosted) }, modifier = Modifier.testTag("preset-selfhosted")) { RowChevron() }
-            ListRow(null, stringResource(R.string.voice_add_custom), stringResource(R.string.voice_add_custom_sub),
+            ListRow(null, stringResource(R.string.voice_add_custom),
                 onClick = onOpenCustom, modifier = Modifier.testTag("voice-service-add")) { RowChevron() }
         }
-        FooterNote(stringResource(R.string.voice_services_footer), Modifier.padding(top = 6.dp))
     }
 }
 
@@ -242,9 +280,10 @@ private sealed interface ListUi {
 @Composable
 private fun VendorDetail(
     snapshot: VoiceCatalogSnapshot, service: VoiceService, voiceModels: VoiceModelEnvironment,
-    onBack: () -> Unit, onChangeKey: () -> Unit, onTest: (VoiceModelRef) -> Unit,
+    onBack: () -> Unit, onChangeKey: () -> Unit, onDelete: () -> Unit, onTest: (VoiceModelRef) -> Unit,
 ) {
     val c = MikaTheme.colors
+    var confirmDelete by rememberSaveable(service.id) { mutableStateOf(false) }
     val models = snapshot.models.filter { it.serviceId == service.id }
     val vendor = VoiceVendors.forService(service.id)
     val refresher = remember { VoiceModelRefresher(voiceModels.catalog, voiceModels.accountResolver) }
@@ -261,7 +300,8 @@ private fun VendorDetail(
         if (vendor?.lister != null && listedThisRun.add(service.id)) refresh()
     }
     Page(service.name, onBack) {
-        GroupCard(Modifier.padding(top = 8.dp)) {
+        val listFailed = (list as? ListUi.Result)?.outcome is VoiceListRefresh.Failed
+        GroupCard(Modifier.padding(top = 8.dp), note = if (listFailed) stringResource(R.string.voice_list_failed_note) else null) {
             ListRow(MikaIcons.Key, service.name, stringResource(R.string.voice_vendor_key_saved), first = true) {
                 MikaButton(stringResource(R.string.voice_vendor_change_key), onClick = onChangeKey,
                     kind = ButtonKind.Secondary, size = ButtonSize.Small, modifier = Modifier.testTag("vendor-change-key"))
@@ -285,8 +325,13 @@ private fun VendorDetail(
                 )
             }
         }
-        if ((list as? ListUi.Result)?.outcome is VoiceListRefresh.Failed) {
-            FooterNote(stringResource(R.string.voice_list_failed_note))
+        GroupCard {
+            ListRow(
+                MikaIcons.Trash, stringResource(R.string.voice_service_delete_title),
+                first = true, titleColor = c.bad, tone = TileTone.Bad,
+                onClick = { confirmDelete = true },
+                modifier = Modifier.testTag("vendor-delete-service"),
+            )
         }
         val templated = VoiceModelLists.templated(models)
         VoiceCapability.entries.forEach { cap ->
@@ -307,7 +352,7 @@ private fun VendorDetail(
                 if (others.isNotEmpty()) {
                     val expanded = open[cap] == true
                     ListRow(
-                        null, stringResource(R.string.voice_other_models, others.size), stringResource(R.string.voice_other_models_sub),
+                        null, stringResource(R.string.voice_other_models, others.size), note = stringResource(R.string.voice_other_models_sub),
                         first = known.isEmpty(), onClick = { open[cap] = !expanded },
                         modifier = Modifier.testTag("vendor-others-${cap.name.lowercase()}"),
                     ) { Icon(if (expanded) MikaIcons.Up else MikaIcons.Down, null, tint = c.ink3) }
@@ -315,11 +360,34 @@ private fun VendorDetail(
                 }
                 if (cap in templated) ListRow(
                     MikaIcons.Plus, stringResource(R.string.voice_add_model_id), first = all.isEmpty(),
-                    titleColor = c.accent, onClick = { adding = cap },
+                    titleColor = c.ink, onClick = { adding = cap },
                     modifier = Modifier.testTag("vendor-add-${cap.name.lowercase()}"),
                 )
             }
         }
+    }
+    if (confirmDelete) {
+        MikaDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(stringResource(R.string.voice_service_delete_title)) },
+            text = { Text(stringResource(R.string.voice_service_delete_message, service.name, models.size)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDelete()
+                }, modifier = Modifier.testTag("vendor-delete-service-confirm")) {
+                    Text(stringResource(R.string.voice_service_delete_confirm), color = c.bad)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmDelete = false },
+                    modifier = Modifier.testTag("vendor-delete-service-cancel"),
+                ) {
+                    Text(stringResource(R.string.voice_service_delete_cancel))
+                }
+            },
+        )
     }
     adding?.let { cap ->
         TextEntryDialog(
@@ -341,6 +409,7 @@ private fun VendorModelRow(
     voiceModels: VoiceModelEnvironment, onTest: (VoiceModelRef) -> Unit,
 ) {
     val ref = VoiceModelRef(model.serviceId, model.id, cap)
+    val voiceSettings = VoiceSettings.get(LocalContext.current)
     val inUse = when (cap) {
         VoiceCapability.STT -> snapshot.selections.stt == SttSelection.Model(ref)
         VoiceCapability.TTS -> snapshot.selections.tts == ref
@@ -359,7 +428,7 @@ private fun VendorModelRow(
             onClick = {
                 when (cap) {
                     VoiceCapability.STT -> voiceModels.stt.select(ref)
-                    VoiceCapability.TTS -> voiceModels.tts.select(ref)
+                    VoiceCapability.TTS -> selectReadAloud(voiceModels, voiceSettings, ref)
                     VoiceCapability.REALTIME -> voiceModels.realtime.select(ref)
                 }
                 // 列表拉来的、手填的模型协议是借来的,选上就去测一次
@@ -379,7 +448,7 @@ internal fun TextEntryDialog(title: String, label: String, onDismiss: () -> Unit
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            OutlinedTextField(
+            MikaTextField(
                 text, { text = it }, Modifier.fillMaxWidth().testTag(tag),
                 singleLine = true, label = { Text(label) },
             )
@@ -455,6 +524,9 @@ private fun VendorForm(vendor: VoiceVendor, onBack: () -> Unit, onSave: (VoicePr
                     onSave(vendor.plan(values.toMap()))
                 } catch (e: VoiceModelError) {
                     error = e.detail
+                } catch (e: Exception) {
+                    // 存储那一层的检查不过(凭据、目录写不进去之类)抛的不是 VoiceModelError:一样写在页上,不让它冒出去
+                    error = VoiceModelError.from(e).detail
                 }
             },
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("vendor-save"),
@@ -472,6 +544,9 @@ private fun PresetForm(kind: PresetKind, onBack: () -> Unit, onSave: (VoicePrese
     var sttModel by rememberSaveable { mutableStateOf("") }
     var ttsModel by rememberSaveable { mutableStateOf("") }
     var rtModel by rememberSaveable { mutableStateOf("") }
+    var ttsVoice by rememberSaveable { mutableStateOf("") }
+    var rtVoice by rememberSaveable { mutableStateOf("") }
+    var language by rememberSaveable { mutableStateOf(AsrLanguage.Auto.code) }
     var error by remember { mutableStateOf<String?>(null) }
     val title = stringResource(
         when (kind) {
@@ -481,14 +556,13 @@ private fun PresetForm(kind: PresetKind, onBack: () -> Unit, onSave: (VoicePrese
     )
     val optional = stringResource(R.string.voice_field_optional)
     Page(title, onBack) {
-        Text(
+        PageIntro(
             stringResource(
                 when (kind) {
                     PresetKind.Compatible -> R.string.voice_compat_lead
                     PresetKind.SelfHosted -> R.string.voice_selfhosted_lead
                 },
             ),
-            Modifier.padding(top = 4.dp, bottom = 12.dp), style = MikaType.Body, color = c.ink2,
         )
         when (kind) {
             PresetKind.Compatible -> {
@@ -497,17 +571,38 @@ private fun PresetForm(kind: PresetKind, onBack: () -> Unit, onSave: (VoicePrese
                     InputRow(stringResource(R.string.voice_field_api_key), apiKey, { apiKey = it }, "sk-…", secret = true)
                     InputRow(stringResource(R.string.voice_field_name), name, { name = it }, optional)
                 }
-                GroupLabel(stringResource(R.string.voice_compat_models))
+                // 识别、朗读、实时语音各一组,各放各的配置;哪一组的模型留空,那一项就不接
+                val modelLabel = stringResource(R.string.voice_model_id)
+                val voiceLabel = stringResource(R.string.voice_voice)
+                GroupLabel(stringResource(R.string.voice_cap_stt))
                 GroupCard {
-                    InputRow(stringResource(R.string.voice_cap_stt), sttModel, { sttModel = it }, "gpt-4o-transcribe", first = true)
-                    InputRow(stringResource(R.string.voice_cap_tts), ttsModel, { ttsModel = it }, "gpt-4o-mini-tts")
-                    InputRow(stringResource(R.string.voice_cap_realtime), rtModel, { rtModel = it }, "gpt-realtime")
+                    InputRow(modelLabel, sttModel, { sttModel = it }, "gpt-transcribe", first = true, modifier = Modifier.testTag("preset-stt-model"))
                 }
-                FooterNote(stringResource(R.string.voice_compat_models_note))
+                GroupLabel(stringResource(R.string.voice_cap_tts))
+                GroupCard {
+                    InputRow(modelLabel, ttsModel, { ttsModel = it }, "tts-1", first = true, modifier = Modifier.testTag("preset-tts-model"))
+                    InputRow(voiceLabel, ttsVoice, { ttsVoice = it }, "alloy", modifier = Modifier.testTag("preset-tts-voice"))
+                }
+                GroupLabel(stringResource(R.string.voice_cap_realtime))
+                GroupCard(note = stringResource(R.string.voice_compat_models_note)) {
+                    InputRow(modelLabel, rtModel, { rtModel = it }, "gpt-realtime-2.1", first = true, modifier = Modifier.testTag("preset-rt-model"))
+                    InputRow(voiceLabel, rtVoice, { rtVoice = it }, optional, modifier = Modifier.testTag("preset-rt-voice"))
+                }
             }
             PresetKind.SelfHosted -> {
                 GroupCard {
-                    InputRow(stringResource(R.string.voice_field_url), url, { url = it }, "192.168.1.5:10095", first = true, keyboard = KeyboardType.Uri)
+                    InputRow(
+                        stringResource(R.string.voice_field_url),
+                        url,
+                        { url = it },
+                        stringResource(R.string.speech_funasr_enter_address),
+                        first = true,
+                        keyboard = KeyboardType.Uri,
+                        onClear = { url = "" },
+                        clearDescription = stringResource(R.string.clear),
+                    )
+                    // 识别语言:默认「自动」,不指定、由服务自己判断;服务能认哪些语言看它跑的模型
+                    AsrLanguageRow(AsrLanguage.of(language), { language = it.code })
                 }
             }
         }
@@ -516,13 +611,16 @@ private fun PresetForm(kind: PresetKind, onBack: () -> Unit, onSave: (VoicePrese
             stringResource(R.string.voice_save_and_test),
             onClick = {
                 val preset = when (kind) {
-                    PresetKind.Compatible -> VoicePreset.OpenAiCompatible(name, url, apiKey, sttModel, ttsModel, rtModel)
-                    PresetKind.SelfHosted -> VoicePreset.SelfHostedStt(url)
+                    PresetKind.Compatible -> VoicePreset.OpenAiCompatible(name, url, apiKey, sttModel, ttsModel, rtModel, ttsVoice, rtVoice)
+                    PresetKind.SelfHosted -> VoicePreset.SelfHostedStt(url, AsrLanguage.of(language))
                 }
                 try {
                     onSave(VoicePresets.plan(preset))
                 } catch (e: VoiceModelError) {
                     error = e.detail
+                } catch (e: Exception) {
+                    // 存储那一层的检查不过(凭据、目录写不进去之类)抛的不是 VoiceModelError:一样写在页上,不让它冒出去
+                    error = VoiceModelError.from(e).detail
                 }
             },
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag("preset-save"),
@@ -539,45 +637,71 @@ private fun PresetResult(
 ) {
     val c = MikaTheme.colors
     val probes by viewModel.probes.collectAsState()
+    val transcripts by viewModel.transcripts.collectAsState()
+    val voiceSettings = VoiceSettings.get(LocalContext.current)
     val sample = stringResource(R.string.voice_try_sample)
     Page(stringResource(R.string.voice_result_title), onDone) {
-        Text(stringResource(R.string.voice_result_lead), Modifier.padding(top = 4.dp, bottom = 12.dp), style = MikaType.Body, color = c.ink2)
+        PageIntro(stringResource(R.string.voice_result_lead))
         GroupCard {
             refs.forEachIndexed { index, ref ->
                 val model = snapshot.modelOf(ref) ?: return@forEachIndexed
-                val probe = viewModel.probeFingerprint(ref)?.let { probes[it] } ?: VoiceProbeUi.Idle
+                val fp = viewModel.probeFingerprint(ref)
+                val probe = fp?.let { probes[it] } ?: VoiceProbeUi.Idle
+                val transcript = fp?.let { transcripts[it] }.orEmpty()
                 val inUse = when (ref.capability) {
                     VoiceCapability.STT -> snapshot.selections.stt == SttSelection.Model(ref)
                     VoiceCapability.TTS -> snapshot.selections.tts == ref
                     VoiceCapability.REALTIME -> snapshot.selections.realtime == ref
                 }
                 ListRow(null, voiceModelDisplayName(model), capabilityLine(setOf(ref.capability)), first = index == 0) {
-                    MikaButton(
-                        stringResource(
-                            when (ref.capability) {
-                                VoiceCapability.STT -> R.string.voice_try_stt
-                                VoiceCapability.TTS -> R.string.voice_try_tts
-                                VoiceCapability.REALTIME -> R.string.voice_try_realtime
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (probe is VoiceProbeUi.Listening && probe.canFinish && !probe.converting) {
+                            MikaButton(
+                                stringResource(R.string.voice_result_done),
+                                onClick = { viewModel.finishStt(ref) },
+                                kind = ButtonKind.Primary,
+                                size = ButtonSize.Small,
+                            )
+                        }
+                        MikaButton(
+                            stringResource(
+                                if (probe.isActive) R.string.chat_audio_stop
+                                else when (ref.capability) {
+                                    VoiceCapability.STT -> R.string.voice_try_stt
+                                    VoiceCapability.TTS -> R.string.voice_try_tts
+                                    VoiceCapability.REALTIME -> R.string.voice_try_realtime
+                                },
+                            ),
+                            onClick = {
+                                if (probe.isActive) {
+                                    viewModel.stopProbe(ref)
+                                } else {
+                                    when (ref.capability) {
+                                        VoiceCapability.STT -> viewModel.verifyStt(ref)
+                                        VoiceCapability.TTS -> viewModel.verifyTts(ref, com.wangzan101.mika.core.model.TtsRequest(sample))
+                                        VoiceCapability.REALTIME -> viewModel.verifyRealtime(ref)
+                                    }
+                                }
                             },
-                        ),
-                        onClick = {
-                            when (ref.capability) {
-                                VoiceCapability.STT -> viewModel.verifyStt(ref)
-                                VoiceCapability.TTS -> viewModel.verifyTts(ref, com.wangzan101.mika.core.model.TtsRequest(sample))
-                                VoiceCapability.REALTIME -> viewModel.verifyRealtime(ref)
-                            }
-                        },
-                        kind = ButtonKind.Tonal, size = ButtonSize.Small,
-                        enabled = probe !is VoiceProbeUi.Running && probe !is VoiceProbeUi.Listening,
-                    )
+                            kind = if (probe.isActive) ButtonKind.Secondary else ButtonKind.Tonal,
+                            size = ButtonSize.Small,
+                        )
+                    }
+                }
+                if (probe is VoiceProbeUi.Listening && !probe.converting) {
+                    androidx.compose.foundation.layout.Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp)) {
+                        VoiceWave(probe.level, flat = false, reduceMotion = MikaTheme.reduceMotion, color = c.accent)
+                    }
                 }
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val line = when (probe) {
                         VoiceProbeUi.Idle -> null
                         VoiceProbeUi.Running -> stringResource(R.string.voice_catalog_testing)
-                        is VoiceProbeUi.Listening -> probe.transcript.ifBlank { stringResource(R.string.voice_catalog_listening) }
-                        is VoiceProbeUi.Failed -> probe.error.detail
-                        VoiceProbeUi.Verified -> stringResource(R.string.voice_catalog_verified)
+                        is VoiceProbeUi.Listening -> if (probe.converting) stringResource(R.string.voice_catalog_testing) else probe.transcript.ifBlank { stringResource(R.string.voice_catalog_listening) }
+                        VoiceProbeUi.Playing -> stringResource(R.string.voice_playing)
+                        is VoiceProbeUi.Failed -> voiceErrorText(probe.error)
+                        VoiceProbeUi.Verified -> if (transcript.isNotBlank()) "${stringResource(R.string.voice_catalog_verified)} · “$transcript”"
+                        else stringResource(R.string.voice_catalog_verified)
                     }
                     Text(
                         line.orEmpty(), Modifier.weight(1f).padding(top = 6.dp), style = MikaType.Hint,
@@ -595,7 +719,7 @@ private fun PresetResult(
                         onClick = {
                             when (ref.capability) {
                                 VoiceCapability.STT -> voiceModels.stt.select(ref)
-                                VoiceCapability.TTS -> voiceModels.tts.select(ref)
+                                VoiceCapability.TTS -> selectReadAloud(voiceModels, voiceSettings, ref)
                                 VoiceCapability.REALTIME -> voiceModels.realtime.select(ref)
                             }
                         },

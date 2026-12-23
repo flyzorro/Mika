@@ -85,6 +85,7 @@ class SharedDraftImporter(private val context: Context, private val store: Share
                 return SingleOutcome.Failed(AttachmentFailure(Attachments.safeName(fallbackLabel), AttachmentFailureReason.IO_ERROR))
             }
             val resolver = context.contentResolver
+            val maxBytes = Attachments.MAX_BYTES
             val providerType = runCatching { resolver.getType(uri) }.getOrNull()?.substringBefore(';')?.trim()?.lowercase()
             var display: String? = null
             var declaredSize = -1L
@@ -101,7 +102,7 @@ class SharedDraftImporter(private val context: Context, private val store: Share
             val sourceName = display?.takeIf { it.isNotBlank() }
                 ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { '.' in it }
             if (sourceName != null) fallbackLabel = sourceName
-            if (declaredSize > Attachments.MAX_BYTES) {
+            if (declaredSize > maxBytes) {
                 return SingleOutcome.Failed(AttachmentFailure(Attachments.safeName(fallbackLabel), AttachmentFailureReason.TOO_LARGE))
             }
             val mimeMap = MimeTypeMap.getSingleton()
@@ -129,7 +130,7 @@ class SharedDraftImporter(private val context: Context, private val store: Share
                     copiedFiles.remove(final)
                 }
             val size = resolver.openInputStream(uri)?.use { input ->
-                SharedDraftCopy.copy(input, tmp, final) { tmp.parentFile?.usableSpace ?: 0L }
+                SharedDraftCopy.copy(input, tmp, final, maxBytes = maxBytes) { tmp.parentFile?.usableSpace ?: 0L }
             } ?: run {
                 copiedFiles.remove(final)
                 final.delete()

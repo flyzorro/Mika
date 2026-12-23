@@ -3,36 +3,64 @@ package com.wangzan101.mika.chat.ui
 import com.wangzan101.mika.core.agent.QuoteMessage
 import com.wangzan101.mika.core.agent.AttachedPage
 import com.wangzan101.mika.R
+import com.wangzan101.mika.core.miniapp.PageValues
 import com.wangzan101.mika.i18n.tr
+import com.wangzan101.mika.i18n.uiLocale
 import com.wangzan101.mika.i18n.trPlural
 
 /** 对话页上按状态算出来的文字;不碰界面,单测直接测。 */
 object ChatCopy {
-    /** 空对话的问候,按时段。 */
-    fun greeting(hour: Int): String = when (hour) {
-        in 5..10 -> tr(R.string.chat_greeting_morning)
-        in 11..12 -> tr(R.string.chat_greeting_noon)
-        in 13..17 -> tr(R.string.chat_greeting_afternoon)
-        in 18..22 -> tr(R.string.chat_greeting_evening)
-        else -> tr(R.string.chat_greeting_night)
+    /** Which wording of a greeting this app launch shows, when a language gives several. */
+    private val turn = (System.currentTimeMillis() % 9973).toInt()
+
+    /** 空对话的问候,按时段。译文可以用 `|` 分隔几种说法,每次启动只显示其中一种;见 [greetingVariant]。 */
+    fun greeting(hour: Int, turn: Int = this.turn): String = greetingVariant(
+        when (hour) {
+            in 5..10 -> tr(R.string.chat_greeting_morning)
+            in 11..12 -> tr(R.string.chat_greeting_noon)
+            in 13..17 -> tr(R.string.chat_greeting_afternoon)
+            in 18..22 -> tr(R.string.chat_greeting_evening)
+            else -> tr(R.string.chat_greeting_night)
+        },
+        turn,
+    )
+
+    /** Picks one non-blank `|`-separated greeting wording; keeps the text unchanged when there is only one. */
+    internal fun greetingVariant(text: String, turn: Int): String {
+        val variants = text.split('|').filter { it.isNotBlank() }
+        return when {
+            variants.isEmpty() -> text
+            variants.size == 1 -> variants.single()
+            else -> variants[Math.floorMod(turn, variants.size)]
+        }
     }
 
     val EMPTY_PROMPT get() = tr(R.string.chat_empty_prompt)
-    /** 空对话里的一句价值主张:说明 Mika 能干嘛。 */
-    val EMPTY_VALUE get() = tr(R.string.chat_empty_value)
 
-    /** 内置示例的类型,只决定首页卡片上的图标和色调。 */
-    enum class ExampleKind { Web, Follow, GroupChat, Alarm, Schedule }
+    /** 内置示例的类型,决定示例前面用哪个图标。 */
+    enum class ExampleKind { Web, Follow, GroupChat, Share, Alarm, Schedule }
     data class Example(val kind: ExampleKind, val title: String, val prompt: String)
 
+    /** 界面是不是中文。中文界面的推广卡用国内 App(小红书、微信),其他语言用海外的。 */
+    private fun chineseUi(): Boolean = uiLocale().language == "zh"
+
     /**
-     * 内置推荐任务的原文。只在本机还没有保存过推荐任务时用来初始化一次;
-     * 标题和提示词都用这一句,之后用户在设置里改,不会因为换语言或升级被加回来。
+     * 空对话问候下面排最前的推广,写死在这里,每次按当前界面语言取,点了填进去的也是当前语言。
+     * 中文:GitHub star、小红书关注、微信群总结;其他语言:GitHub star、X 关注、把 Mika 分享给朋友。
+     * 用户自己加的任务不在这里,在输入框加号面板里。
      */
-    val examples get() = listOf(
+    val promos get() = listOf(
         Example(ExampleKind.Web, tr(R.string.chat_example_github_star_title), tr(R.string.chat_example_github_star)),
         Example(ExampleKind.Follow, tr(R.string.chat_example_follow_title), tr(R.string.chat_example_follow)),
-        Example(ExampleKind.GroupChat, tr(R.string.chat_example_group_summary_title), tr(R.string.chat_example_group_summary)),
+        if (chineseUi()) Example(ExampleKind.GroupChat, tr(R.string.chat_example_group_summary_title), tr(R.string.chat_example_group_summary))
+        else Example(ExampleKind.Share, tr(R.string.chat_example_share_title), tr(R.string.chat_example_share)),
+    )
+
+    /**
+     * 推荐任务(加号面板里那份)第一次初始化用的内容。只在本机还没有保存过时用一次,
+     * 之后就是用户自己的列表,不会因为换语言或升级被加回来。
+     */
+    val examples get() = listOf(
         Example(ExampleKind.Alarm, tr(R.string.chat_example_alarms_title), tr(R.string.chat_example_alarms)),
         Example(ExampleKind.Schedule, tr(R.string.chat_example_schedule_title), tr(R.string.chat_example_schedule)),
     )
@@ -40,18 +68,24 @@ object ChatCopy {
     fun recommendationSeeds(): List<Pair<String, String>> = examples.map { it.title to it.prompt }
 
     /**
-     * 一条推荐任务属于哪种类型:提示词和内置示例一字不差就是内置的那条(标题改过也认得出);
-     * 自己加的任务没有类型,返回 null,界面上用通用图标。
+     * 曾经放进推荐任务、现在不放了的示例:PDF 总结,还有挪到顶部推广卡写死的那三条。
+     * 升级时把用户没动过的从推荐列表里清掉;改过的留着——那已经是用户自己的任务了。
+     * 当初是按那时的界面语言存的,所以每种语言的原文都比一遍。
      */
-    fun kindOf(prompt: String): ExampleKind? = examples.firstOrNull { it.prompt == prompt }?.kind
-
-    /**
-     * 曾经内置、现在已经去掉的示例。升级时把用户还没动过的那一条从推荐列表里清掉;
-     * 标题或提示词改过的留着——那已经是用户自己的任务了。
-     */
-    fun retiredRecommendationSeeds(): List<Pair<String, String>> = listOf(
-        tr(R.string.chat_example_pdf_title) to tr(R.string.chat_example_pdf),
-    )
+    fun retiredRecommendationSeeds(context: android.content.Context): List<Pair<String, String>> {
+        val ids = listOf(
+            R.string.chat_example_pdf_title to R.string.chat_example_pdf,
+            R.string.chat_example_github_star_title to R.string.chat_example_github_star,
+            R.string.chat_example_follow_title to R.string.chat_example_follow,
+            R.string.chat_example_group_summary_title to R.string.chat_example_group_summary,
+        )
+        return com.wangzan101.mika.i18n.AppLanguage.entries.mapNotNull { it.tag }.flatMap { tag ->
+            val config = android.content.res.Configuration(context.resources.configuration)
+            config.setLocale(java.util.Locale.forLanguageTag(tag))
+            val res = context.createConfigurationContext(config).resources
+            ids.mapNotNull { (t, p) -> runCatching { res.getString(t) to res.getString(p) }.getOrNull() }
+        }.distinct()
+    }
 
     /** 对话页顶栏的标题:固定是 App 名;副标题说此刻在做什么。 */
     const val APP_TITLE = "Mika"
@@ -65,7 +99,7 @@ object ChatCopy {
      * 只取第一行。
      */
     fun plainTitle(text: String): String =
-        ScreenCopy.plain(AttachmentMessage.plain(QuoteMessage.words(AttachedPage.words(text)))).lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        ScreenCopy.plain(AttachmentMessage.plain(QuoteMessage.words(AttachedPage.words(PageValues.plain(text))))).lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
 
     /**
      * 分支的标题:源标题(或第一句话)后面加本地化后缀,总长不超过 [max] 字。
@@ -98,15 +132,6 @@ object ChatCopy {
         else -> null
     }
 
-    /** 进度那一行:在跑时是此刻的进展,停下来等你时是「已暂停」。 */
-    fun progressLine(ex: Exchange): String =
-        if (paused(ex.status)) tr(R.string.chat_paused) else liveLine(ex) ?: tr(R.string.chat_working)
-
-    /** 任务停下来等你(要你处理、回答、同意、解锁、点继续)。 */
-    fun paused(status: ExchangeStatus): Boolean =
-        status is ExchangeStatus.NeedsTakeover || status is ExchangeStatus.NeedsInput ||
-            status is ExchangeStatus.NeedsConfirmation || status is ExchangeStatus.Paused || status == ExchangeStatus.WaitingUnlock
-
     /** 进度行右边的用时:「0:24」「12:05」「1:02:03」。 */
     fun clock(ms: Long): String {
         val s = (ms / 1000).coerceAtLeast(0)
@@ -115,14 +140,6 @@ object ChatCopy {
         val sec = s % 60
         return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
     }
-
-    /** 在跑时步骤只列最近这几步,前面的收成一行「前面还有 n 步」,点开看全部。 */
-    const val VISIBLE_STEPS = 5
-
-    fun earlierSteps(n: Int) = trPlural(R.plurals.chat_earlier_steps, n)
-
-    /** 在后台操作手机时步骤下面那行小字。 */
-    val BACKGROUND_NOTE get() = tr(R.string.chat_background_note)
 
     /**
      * 一个动作的结果(记录里的 effect 代号 → 给人看的一句话)。错误码只对开发有意义,
@@ -148,10 +165,6 @@ object ChatCopy {
         "edit_not_requested" -> tr(R.string.step_declined_not_asked)
         else -> null
     }
-
-    /** 点开一步后每件事一行:做了什么 · 对什么 · 结果(结果为空时不写)。 */
-    fun actionLine(a: StepAction): String =
-        listOfNotNull(a.label, a.target?.takeIf(String::isNotBlank), effectLabel(a.effect).takeIf(String::isNotBlank)).joinToString(" · ")
 
     fun placeholder(mode: ComposerMode, hasHistory: Boolean): String = when (mode) {
         ComposerMode.Busy -> tr(R.string.chat_placeholder_busy)

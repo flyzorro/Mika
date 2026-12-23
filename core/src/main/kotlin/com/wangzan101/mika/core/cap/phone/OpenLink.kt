@@ -34,7 +34,7 @@ internal object OpenLink : PhoneTool {
         Prompts.tool("phone_open_link", "settings_actions" to LinkPolicy.SETTINGS_ACTIONS.joinToString(), "app_details" to LinkPolicy.APP_DETAILS),
         mapOf(
             "uri" to str("The link to open, e.g. a link from the reference notes, or package:<name> for app details."),
-            "action" to str("An Android settings action from the list above."),
+            "action" to str("An Android settings action (android.settings.*)."),
             "package" to str("Exact package name of the app that should open the link; required for http(s) links."),
         ))
 
@@ -45,7 +45,7 @@ internal object OpenLink : PhoneTool {
         val action = a.str("action")?.trim()
         val pkg = a.str("package")?.trim()
         LinkPolicy.check(action, uri, pkg)?.let { return fail("invalid_link", it) }
-        if (action == null && (uri to pkg) !in ctx.allowedLinks) {
+        if (action == null && !ctx.linkListed(uri, pkg)) {
             return fail("invalid_link", Feedback["link_not_listed"])
         }
         // 换了页面,之前被拒的付款申报就不是这次的了

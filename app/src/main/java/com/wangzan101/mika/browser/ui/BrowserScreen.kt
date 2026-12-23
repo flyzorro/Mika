@@ -32,7 +32,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import com.wangzan101.mika.ui.components.MikaDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
+import com.wangzan101.mika.ui.components.MikaTextField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -66,6 +66,7 @@ import com.wangzan101.mika.browser.RecentPages
 import com.wangzan101.mika.browser.SiteLooks
 import com.wangzan101.mika.browser.StartPageModel
 import com.wangzan101.mika.browser.UserBrowser
+import com.wangzan101.mika.browser.AppLinkAsk
 import com.wangzan101.mika.core.cap.web.WebUrlPolicy
 import com.wangzan101.mika.core.screen.uistate.PageDialog
 import com.wangzan101.mika.ui.components.PageBackground
@@ -81,7 +82,12 @@ import com.wangzan101.mika.ui.theme.MikaType
  * 网页视图放在进程里([UserBrowser]),转屏时接着用;离开这一页(不是转屏、也没有别处的浏览器页)时关掉。
  */
 @Composable
-fun BrowserScreen(browser: UserBrowser, onBack: () -> Unit) {
+fun BrowserScreen(
+    browser: UserBrowser,
+    onBack: () -> Unit,
+    /** 从别处的链接打开时为真:这页退到头就关掉标签回原来的页面,不停在浏览器首页。 */
+    returnOnClose: Boolean = false,
+) {
     val context = LocalContext.current
     var filePickerId by rememberSaveable { mutableStateOf<String?>(null) }
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -112,6 +118,7 @@ fun BrowserScreen(browser: UserBrowser, onBack: () -> Unit) {
     val filePick by browser.filePick.collectAsState()
     val pagePermission by browser.pagePermission.collectAsState()
     val geoPermission by browser.geoPermission.collectAsState()
+    val appLink by browser.appLink.collectAsState()
     val registry by browser.sites.entries.collectAsState()
     val recentPages by browser.recent.entries.collectAsState()
     val edits by browser.favorites.edits.collectAsState()
@@ -152,7 +159,7 @@ fun BrowserScreen(browser: UserBrowser, onBack: () -> Unit) {
     }
 
     // 这一处浏览器页:进来时登记,回到前台时把网页视图要过来(界面有两个实例时挂在看得见的那个上),
-    // 离开时交还;最后一处离开(不是转屏)才关网页
+    // 离开时交还;最后一处离开(不是转屏)时标签留着,只把视图摘下
     val place = remember(browser, activity) { browser.newHost(activity ?: context.applicationContext) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(browser, place, lifecycle) {
@@ -164,7 +171,9 @@ fun BrowserScreen(browser: UserBrowser, onBack: () -> Unit) {
             browser.closeHost(place, keepPage = activity?.isChangingConfigurations == true)
         }
     }
-    BackHandler(enabled = page != null || tabs.isNotEmpty()) { browser.systemBack() }
+    BackHandler(enabled = page != null || tabs.isNotEmpty()) {
+        if (!browser.systemBack(closeTab = returnOnClose)) onBack()
+    }
     BackHandler(enabled = find.active) { browser.stopFind() }
     LaunchedEffect(notice) {
         notice?.let {
@@ -179,7 +188,8 @@ fun BrowserScreen(browser: UserBrowser, onBack: () -> Unit) {
             LaunchedEffect(Unit) { moreOpen = false }
             BrowserStart(
                 sites = favorites, recent = recent, face = face,
-                onBack = onBack,
+                // 和系统返回键同一个走法:起始页上的空标签先关掉再离开,标签面板里不会留下一个空白标签
+                onBack = { if (!browser.systemBack(closeTab = false)) onBack() },
                 onSubmit = { input -> browser.submit(input)?.let(toast) },
                 onOpenUrl = { url -> browser.open(url)?.let(toast) },
                 onOpenSite = { site -> browser.openFavorite(site)?.let(toast) },
@@ -336,6 +346,9 @@ fun BrowserScreen(browser: UserBrowser, onBack: () -> Unit) {
             onDeny = { browser.answerGeolocation(req.id, false) },
         )
     }
+    appLink?.let { ask ->
+        AppLinkDialog(ask, onOpen = { browser.answerAppLink(ask.id, true) }, onCancel = { browser.answerAppLink(ask.id, false) })
+    }
     if (menuOpen) {
         BrowserMenuSheet(
             tabsCount = tabs.size,
@@ -437,6 +450,18 @@ private fun WebPermissionDialog(site: String, what: String, onAllow: () -> Unit,
     )
 }
 
+/** 网页想打开 App:说清是哪个 App(或去应用商店),用户点「打开」才交给系统。 */
+@Composable
+private fun AppLinkDialog(ask: AppLinkAsk, onOpen: () -> Unit, onCancel: () -> Unit) {
+    MikaDialog(
+        onDismissRequest = onCancel,
+        title = { Text(ask.appName?.let { tr(R.string.browser_app_link_ask_named, it) } ?: tr(R.string.browser_app_link_ask_any)) },
+        text = { Text(tr(if (ask.store) R.string.browser_app_link_store_body else R.string.browser_app_link_body)) },
+        confirmButton = { TextButton(onClick = onOpen) { Text(tr(R.string.browser_app_link_open)) } },
+        dismissButton = { TextButton(onClick = onCancel) { Text(tr(R.string.cancel)) } },
+    )
+}
+
 /** 系统分享面板:网址,标题作主题。打不开时返回原因。 */
 private fun share(context: Context, url: String, title: String): String? {
     val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
@@ -469,7 +494,7 @@ private fun PageDialogBox(d: PageDialog, answer: (Boolean, String?) -> Unit) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (d.message.isNotBlank()) Text(d.message)
                 if (leave && d.message.isBlank()) Text(tr(R.string.browser_leave_body))
-                if (d.kind == PageDialog.PROMPT) TextField(input, { input = it }, singleLine = true)
+                if (d.kind == PageDialog.PROMPT) MikaTextField(input, { input = it }, singleLine = true)
             }
         },
         confirmButton = {

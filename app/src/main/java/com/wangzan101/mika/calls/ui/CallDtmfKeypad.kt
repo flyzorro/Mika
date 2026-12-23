@@ -1,8 +1,10 @@
 package com.wangzan101.mika.calls.ui
 
+import com.wangzan101.mika.ui.components.MikaTextField
+import com.wangzan101.mika.ui.components.ButtonKind
+import com.wangzan101.mika.ui.components.MikaButton
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
@@ -91,7 +93,7 @@ internal fun CallDtmfKeypadDialog(
                 }
                 if (blocked || feedback != null) {
                     Text(
-                        text = if (blocked) stringResource(R.string.calls_dtmf_sending) else feedback?.message.orEmpty(),
+                        text = if (blocked) stringResource(R.string.calls_dtmf_sending) else feedback?.text?.display().orEmpty(),
                         style = MikaType.Caption,
                         color = if (feedback?.ok == false) MaterialTheme.colorScheme.error else colors.ink2,
                         modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.testTag("call-dtmf-status"),
@@ -116,7 +118,7 @@ internal fun CallDtmfKeypadDialog(
                         style = MikaType.Caption, color = colors.ink2,
                     )
                     if (batch) {
-                        OutlinedTextField(
+                        MikaTextField(
                             value = input,
                             onValueChange = { value ->
                                 if (value.length <= 32 && value.all { it in "0123456789*#" }) {
@@ -131,37 +133,32 @@ internal fun CallDtmfKeypadDialog(
                             modifier = Modifier.fillMaxWidth().testTag("call-dtmf-input"),
                         )
                     }
-                    for (row in listOf("123", "456", "789", "*0#")) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (digit in row) {
-                                FilledTonalButton(
-                                    onClick = {
-                                        if (batch) {
-                                            if (input.length < 32) { input += digit; feedback = null }
-                                            else feedback = CallActionResult(false, invalid)
-                                        } else send(digit.toString())
-                                    },
-                                    enabled = !blocked,
-                                    shape = CircleShape,
-                                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
-                                    modifier = Modifier.weight(1f).heightIn(min = 56.dp).testTag("call-dtmf-key-$digit"),
-                                ) {
-                                    Text(digit.toString(), style = MikaType.LargeTitle, textAlign = TextAlign.Center)
-                                }
-                            }
+                    CallDialPadGrid(CallDialLayouts.dtmf, Modifier.fillMaxWidth()) { key ->
+                        val digit = (key as? CallDialKey.Symbol)?.char ?: return@CallDialPadGrid
+                        CallDialKeyButton(
+                            onClick = {
+                                if (batch) {
+                                    if (input.length < 32) { input += digit; feedback = null }
+                                    else feedback = CallActionResult(false, invalid)
+                                } else send(digit.toString())
+                            },
+                            enabled = !blocked, tag = "call-dtmf-key-$digit", minHeight = 56.dp, verticalPadding = 4.dp,
+                        ) {
+                            Text(digit.toString(), style = MikaType.LargeTitle, textAlign = TextAlign.Center)
                         }
                     }
                     if (batch) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { input = input.dropLast(1); feedback = null },
+                            MikaButton(
+                                stringResource(R.string.calls_dtmf_delete), { input = input.dropLast(1); feedback = null },
+                                Modifier.weight(1f).testTag("call-dtmf-delete"),
+                                kind = ButtonKind.Secondary, enabled = !blocked && input.isNotEmpty(),
+                            )
+                            MikaButton(
+                                stringResource(R.string.calls_dtmf_send), { send(input) },
+                                Modifier.weight(1f).testTag("call-dtmf-send"),
                                 enabled = !blocked && input.isNotEmpty(),
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("call-dtmf-delete"),
-                            ) { Text(stringResource(R.string.calls_dtmf_delete)) }
-                            Button(
-                                onClick = { send(input) }, enabled = !blocked && input.isNotEmpty(),
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("call-dtmf-send"),
-                            ) { Text(stringResource(R.string.calls_dtmf_send)) }
+                            )
                         }
                     }
                 }

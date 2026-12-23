@@ -1,9 +1,9 @@
 package com.wangzan101.mika.core.learn.knowledge
 
 import com.wangzan101.mika.core.agent.KNOWLEDGE_BODY_LIMIT
-import com.wangzan101.mika.core.agent.TokenEstimate
+import com.wangzan101.mika.core.model.TokenEstimate
 import com.wangzan101.mika.core.agent.KNOWLEDGE_TRUNCATED_HINT
-import com.wangzan101.mika.core.agent.clipKnowledge
+import com.wangzan101.mika.core.agent.clipBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -23,9 +23,18 @@ class BundledKnowledgeTest {
     @Test fun bundledTreesPassValidationAndIndexIsCurrent() {
         val r = KnowledgeIndex.build(resources)
         assertTrue(r.errors.joinToString("\n"), r.errors.isEmpty())
-        assertEquals(mapOf("app" to 50, "site" to 29, "skill" to 6), r.entries.groupingBy { it.kind }.eachCount())
+        assertEquals(mapOf("app" to 50, "site" to 29, "skill" to 8), r.entries.groupingBy { it.kind }.eachCount())
         // 类路径上的索引就是按当前文件生成的那份
         assertEquals(r.entries, catalog.rows)
+    }
+
+    @Test fun appsCarryTheirSitesDomainsForWebLinks() {
+        val yt = bundled.single { it.name == "youtube" }
+        assertEquals(listOf("youtube.com", "youtu.be"), yt.webDomains)
+        // 站点条目自己不带(网页链接只交给 App 打开)
+        assertTrue(bundled.filter { it.surface == Surface.Web }.all { it.webDomains.isEmpty() })
+        // 每个关联了站点的 App 都拿到了域名
+        bundled.filter { it.surface == Surface.Android && it.related.isNotEmpty() }.forEach { assertTrue(it.name, it.webDomains.isNotEmpty()) }
     }
 
     @Test fun sitePaceFollowsTheSiteKnowledge() {
@@ -62,19 +71,13 @@ class BundledKnowledgeTest {
         assertTrue(roots.none { r -> r.walkTopDown().any { it.name.endsWith(".en.md") } })
     }
 
-    @Test fun aliasMapsToItsOwnPackage() {
-        val store = KnowledgeStore(bundled)
-        assertEquals("com.taobao.idlefish", store.packageFor("闲鱼"))
-        assertEquals("com.tencent.mm", store.packageFor("微信"))
-    }
-
     @Test fun longBodyTruncatedWithHint() {
         // 上限按 token:截后连同截断说明不超过上限,且几乎用满
-        val clipped = clipKnowledge("字".repeat(KNOWLEDGE_BODY_LIMIT * 2))
+        val clipped = clipBody("字".repeat(KNOWLEDGE_BODY_LIMIT * 2), KNOWLEDGE_BODY_LIMIT, KNOWLEDGE_TRUNCATED_HINT)
         assertTrue(clipped.startsWith("字".repeat(KNOWLEDGE_BODY_LIMIT)))
         assertTrue(clipped.endsWith("\n" + KNOWLEDGE_TRUNCATED_HINT))
         assertTrue("${TokenEstimate.of(clipped)}", TokenEstimate.of(clipped) in KNOWLEDGE_BODY_LIMIT - 5..KNOWLEDGE_BODY_LIMIT)
-        assertEquals("短", clipKnowledge("短"))
+        assertEquals("短", clipBody("短", KNOWLEDGE_BODY_LIMIT, KNOWLEDGE_TRUNCATED_HINT))
     }
 
     @Test fun findSkillsMatchesTaskSkill() {

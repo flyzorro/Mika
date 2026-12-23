@@ -1,7 +1,8 @@
 package com.wangzan101.mika.takeover
 
-import com.wangzan101.mika.core.action.TargetAppRestoreFailed
+import com.wangzan101.mika.core.tool.HandoverActivity
 import com.wangzan101.mika.core.agent.TaskState
+import com.wangzan101.mika.core.safety.gate.TargetAppRestoreFailed
 import com.wangzan101.mika.core.tool.HandBack
 import com.wangzan101.mika.core.tool.HandBackOutcome
 import kotlinx.coroutines.CoroutineScope
@@ -26,7 +27,7 @@ interface TakeoverPort {
     suspend fun displayOf(taskId: Int): Int
     suspend fun moveToMain(taskId: Int): Boolean
     suspend fun moveBack(taskId: Int): Boolean
-    /** 挪回目标 App。旧任务已消失时按同一份 App 恢复；恢复不了抛 [TargetAppRestoreFailed]。 */
+    /** 挪回目标 App。旧任务已消失时按同一份 App 恢复,恢复不了抛 [TargetAppRestoreFailed]。 */
     suspend fun restoreTarget(): Boolean
     /** 开或关该 App 的声音。 */
     fun setSound(packageName: String, on: Boolean)
@@ -290,20 +291,19 @@ class Takeover(
                 val activity = port.handoverActivity()
                 result = result.copy(durationMs = now() - handedAt, inputCount = activity?.inputCount, stoppedAt = activity?.stoppedAt)
             }
-            // 另外交出去的页面可能已经办完自己关掉了。launch_app 的目标即使换了任务编号也要恢复。
+            // 交出去的其他页面可能办完就关掉了;launch_app 的目标即使换了任务编号也要恢复
             val target = port.targetTask()
-            val handedMoved = if (handed >= 0 && handed != target && port.displayOf(handed) == MAIN_DISPLAY) {
-                port.moveBack(handed)
-            } else true
-            val restored = try {
-                handedMoved && (target < 0 || port.restoreTarget())
-            } catch (e: TargetAppRestoreFailed) {
-                result = result.copy(appReturnFailure = e.message)
-                true
-            }
-            if (!restored) {
+            if (handed >= 0 && handed != target && port.displayOf(handed) == MAIN_DISPLAY && !port.moveBack(handed)) {
                 _problem.value = Problem.MoveBackFailed
                 return false
+            }
+            try {
+                if (target >= 0 && !port.restoreTarget()) {
+                    _problem.value = Problem.MoveBackFailed
+                    return false
+                }
+            } catch (e: TargetAppRestoreFailed) {
+                result = result.copy(appReturnFailure = e.message)
             }
             port.stopWatching()
             setOfNotNull(handedPackage, port.targetPackage()).forEach { port.setSound(it, false) }

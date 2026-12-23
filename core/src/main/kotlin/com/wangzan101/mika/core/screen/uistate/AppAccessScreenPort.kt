@@ -31,7 +31,6 @@ class AppAccessScreenPort(
 
     override suspend fun checkAppAccess() {
         val state = appAccess.current()
-        if (!state.available) throw AppAccessDenied("app_access_unavailable", null)
         val guarded = protectedUi()
         if (state.blocked.isEmpty() && !guarded) return
         if (stillVerified(state, guarded)) return
@@ -57,7 +56,6 @@ class AppAccessScreenPort(
             targets = packages()
             s = appAccess.current()
         }
-        if (!s.available) throw AppAccessDenied("app_access_unavailable", null)
         for (pkg in targets) {
             if (guarded && ownPackage != null && pkg == ownPackage) throw AppAccessDenied("app_access_protected", pkg)
             s.denial(pkg)?.let { throw it }
@@ -68,7 +66,6 @@ class AppAccessScreenPort(
     /** 读一屏:读到的就带着窗口归属,读完拿它核对;端口不给窗口时退回问窗口。 */
     private suspend fun observed(read: suspend () -> ScreenSnapshot): ScreenSnapshot {
         val state = appAccess.current()
-        if (!state.available) throw AppAccessDenied("app_access_unavailable", null)
         val guarded = protectedUi()
         if (state.blocked.isEmpty() && !guarded) return read()
         // 计数先取:读的过程中窗口变了,下一次就不沿用
@@ -90,6 +87,7 @@ class AppAccessScreenPort(
     }
 
     // ---------- 读屏 ----------
+    override suspend fun ensureDisplay() = checked { inner.ensureDisplay() }
     override suspend fun snapshot() = observed { inner.snapshot() }
     override suspend fun peek() = observed { inner.peek() }
     override suspend fun screenshotPng() = checked { inner.screenshotPng() }
@@ -99,6 +97,12 @@ class AppAccessScreenPort(
     override suspend fun quickShot() = checked { inner.quickShot() }
     override suspend fun readShotText(jpeg: ByteArray) = inner.readShotText(jpeg)
     override fun jjDumpDirectory() = inner.jjDumpDirectory()
+    override suspend fun skipScan(thorough: Boolean, ids: List<String>) = checked { inner.skipScan(thorough, ids) }
+    override val splashMemory get() = inner.splashMemory
+    override suspend fun pageContent(cap: Int) = checked { inner.pageContent(cap) }
+    override suspend fun clickSkip(key: Int) = checked { inner.clickSkip(key) }
+    override fun uiChanges() = inner.uiChanges()
+    override suspend fun tapSkip(x: Int, y: Int) = checked { inner.tapSkip(x, y) }
     override suspend fun isProtected() = checked { inner.isProtected() }
     override suspend fun checkScreen() = checked { inner.checkScreen() }
 
@@ -109,6 +113,8 @@ class AppAccessScreenPort(
     override suspend fun pressAt(x: Int, y: Int, holdMs: Long) = checked { inner.pressAt(x, y, holdMs) }
     override suspend fun doubleTapRef(ref: String, snapshotId: String) = checked { inner.doubleTapRef(ref, snapshotId) }
     override suspend fun doubleTapXY(x: Int, y: Int) = checked { inner.doubleTapXY(x, y) }
+    override suspend fun longPressRef(ref: String, snapshotId: String, holdMs: Long) = checked { inner.longPressRef(ref, snapshotId, holdMs) }
+    override suspend fun longPressXY(x: Int, y: Int, holdMs: Long) = checked { inner.longPressXY(x, y, holdMs) }
     override suspend fun typeText(ref: String?, snapshotId: String?, text: String) = checked { inner.typeText(ref, snapshotId, text) }
     override suspend fun clearText(ref: String?, snapshotId: String?) = checked { inner.clearText(ref, snapshotId) }
     override suspend fun typeAt(x: Int, y: Int, text: String) = checked { inner.typeAt(x, y, text) }
@@ -119,9 +125,11 @@ class AppAccessScreenPort(
     override suspend fun gesture(paths: List<List<Pair<Int, Int>>>, durationMs: Long) = checked { inner.gesture(paths, durationMs) }
     override suspend fun back() = checked { inner.back() }
     override suspend fun pressKey(keyCode: Int) = checked { inner.pressKey(keyCode) }
+    override suspend fun pressChord(modifiers: Set<KeyModifier>, keyCode: Int) = checked { inner.pressChord(modifiers, keyCode) }
     override suspend fun setWheel(ref: String, snapshotId: String, value: String) = checked { inner.setWheel(ref, snapshotId, value) }
 
     // ---------- 等待与事件 ----------
+    override suspend fun uiRevision(): Long? = checked { inner.uiRevision() }
     override suspend fun waitStable(timeoutMs: Long) = checked { inner.waitStable(timeoutMs) }
     override suspend fun awaitChange(timeoutMs: Long) = checked { inner.awaitChange(timeoutMs) }
     override suspend fun waitFor(condition: String, value: String?, timeoutMs: Long) = checked { inner.waitFor(condition, value, timeoutMs) }
@@ -161,6 +169,14 @@ class AppAccessScreenPort(
         return inner.shareImage(packageName, path, text)
     }
 
+    /** 视频分享和图片一样:只看实现,不碰界面。 */
+    override val canShareVideo: Boolean get() = inner.canShareVideo
+
+    override suspend fun shareVideo(packageName: String, path: String, text: String?): ActionResult {
+        target(packageName)
+        return inner.shareVideo(packageName, path, text)
+    }
+
     /** 指定了 App 的在这里看;没指定的由端口按名单挑接手的 App(由谁打开只有端口知道)。 */
     override suspend fun openLink(action: String?, uri: String?, packageName: String?): ActionResult {
         packageName?.let(::target)
@@ -183,6 +199,9 @@ class AppAccessScreenPort(
     override suspend fun otherProfiles() = inner.otherProfiles()
     override suspend fun appCopies() = inner.appCopies()
     override val afterTask: AfterTaskMarks? get() = inner.afterTask
+    /** 接手前后都看名单:接过来的是受限 App 时照样拒,模型可再 presentToUser 放回去。 */
+    override suspend fun takeUserApp() = checked { inner.takeUserApp() }
+    override suspend fun presentToUser() = inner.presentToUser()
 
     companion object {
         /** 有认不出归属的窗口时,隔多久再问一次(刚开的窗口要一会儿才读得到)。 */

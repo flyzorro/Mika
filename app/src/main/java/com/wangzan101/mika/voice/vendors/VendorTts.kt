@@ -1,20 +1,22 @@
 package com.wangzan101.mika.voice.vendors
 
+import com.wangzan101.mika.core.model.withHeaders
 import com.wangzan101.mika.core.model.ModelError
 import com.wangzan101.mika.core.model.TtsCapabilities
 import com.wangzan101.mika.core.model.TtsError
 import com.wangzan101.mika.core.model.TtsModel
 import com.wangzan101.mika.core.model.TtsRequest
 import com.wangzan101.mika.core.model.TtsResponse
-import com.wangzan101.mika.voice.Pcm16
+import com.wangzan101.mika.core.model.Pcm16
 import com.wangzan101.mika.voice.vendors.VendorHttp.long
 import com.wangzan101.mika.voice.vendors.VendorHttp.path
 import com.wangzan101.mika.voice.vendors.VendorHttp.string
-import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -101,7 +103,9 @@ internal object VendorTts {
         }
     }.toString()
 
-    fun volc(endpoint: String, resourceId: String, apiKey: String, appId: String, accessKey: String) = PieceSynthesizer { text, voice, speed ->
+    fun volc(
+        endpoint: String, resourceId: String, apiKey: String, appId: String, accessKey: String, providerHeaders: Map<String, String> = emptyMap(),
+    ) = PieceSynthesizer { text, voice, speed ->
         val request = Request.Builder().url(endpoint)
             .apply {
                 if (apiKey.isNotBlank()) header("X-Api-Key", apiKey)
@@ -110,6 +114,7 @@ internal object VendorTts {
             .header("X-Api-Resource-Id", resourceId)
             .header("X-Api-Request-Id", UUID.randomUUID().toString())
             .post(volcBody(text, voice, speed).toRequestBody(JSON)).build()
+            .withHeaders(providerHeaders, apiKey, authHeader = null)
         PcmAudio(parseVolc(VendorHttp.text(request)), 24_000)
     }
 
@@ -137,9 +142,12 @@ internal object VendorTts {
         }
     }.toString()
 
-    fun qwen(endpoint: String, model: String, apiKey: String) = PieceSynthesizer { text, voice, _ ->
-        val request = Request.Builder().url(endpoint).header("Authorization", "Bearer $apiKey")
+    fun qwen(
+        endpoint: String, model: String, apiKey: String, providerHeaders: Map<String, String> = emptyMap(),
+    ) = PieceSynthesizer { text, voice, _ ->
+        val request = Request.Builder().url(endpoint)
             .post(qwenBody(model, text, voice).toRequestBody(JSON)).build()
+            .withHeaders(providerHeaders, apiKey)
         val root = VendorHttp.jsonObject(request)
         root.path("code").string()?.takeIf { it.isNotEmpty() }?.let { code ->
             throw if (code.contains("Auth", true) || code.contains("ApiKey", true)) ModelError.Auth()
@@ -151,6 +159,43 @@ internal object VendorTts {
             VendorHttp.bytes(Request.Builder().url(url).build())
         }
         pcmOf(bytes, 24_000)
+    }
+
+    // ---- Chat completions that answer with audio (Xiaomi MiMo TTS) ----
+
+    /** [endpoint] as given when it already names `chat/completions`, else that path under the API base. */
+    fun chatCompletionsUrl(endpoint: String): String {
+        val base = endpoint.trim().trimEnd('/')
+        return if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
+    }
+
+    fun chatAudioBody(model: String, text: String, voice: String): String = buildJsonObject {
+        put("model", model)
+        putJsonArray("messages") {
+            addJsonObject {
+                put("role", "assistant")
+                put("content", text)
+            }
+        }
+        putJsonObject("audio") {
+            put("format", "wav")
+            if (voice.isNotBlank()) put("voice", voice)
+        }
+    }.toString()
+
+    fun chatCompletionsAudio(
+        endpoint: String, model: String, apiKey: String, providerHeaders: Map<String, String> = emptyMap(),
+    ) = PieceSynthesizer { text, voice, _ ->
+        val request = Request.Builder().url(chatCompletionsUrl(endpoint))
+            .post(chatAudioBody(model, text, voice).toRequestBody(JSON)).build()
+            .withHeaders(providerHeaders, apiKey)
+        parseChatAudio(VendorHttp.jsonObject(request))
+    }
+
+    fun parseChatAudio(root: JsonObject): PcmAudio {
+        val data = root.path("choices", 0, "message", "audio", "data").string()
+            ?.takeIf { it.isNotEmpty() } ?: throw ModelError.BadResponse("no audio in response")
+        return pcmOf(Base64.getDecoder().decode(data), 24_000)
     }
 
     // ---- MiniMax T2A ----
@@ -171,9 +216,12 @@ internal object VendorTts {
         put("output_format", "hex")
     }.toString()
 
-    fun miniMax(endpoint: String, model: String, apiKey: String) = PieceSynthesizer { text, voice, speed ->
-        val request = Request.Builder().url(endpoint).header("Authorization", "Bearer $apiKey")
+    fun miniMax(
+        endpoint: String, model: String, apiKey: String, providerHeaders: Map<String, String> = emptyMap(),
+    ) = PieceSynthesizer { text, voice, speed ->
+        val request = Request.Builder().url(endpoint)
             .post(miniMaxBody(model, text, voice, speed).toRequestBody(JSON)).build()
+            .withHeaders(providerHeaders, apiKey)
         parseMiniMax(VendorHttp.jsonObject(request))
     }
 
@@ -194,7 +242,9 @@ internal object VendorTts {
 
     // ---- ElevenLabs ----
 
-    fun elevenLabs(model: String, apiKey: String) = PieceSynthesizer { text, voice, speed ->
+    fun elevenLabs(
+        model: String, apiKey: String, providerHeaders: Map<String, String> = emptyMap(),
+    ) = PieceSynthesizer { text, voice, speed ->
         val body = buildJsonObject {
             put("text", text)
             put("model_id", model)
@@ -202,16 +252,20 @@ internal object VendorTts {
         }.toString()
         val request = Request.Builder().url("https://api.elevenlabs.io/v1/text-to-speech/$voice?output_format=pcm_24000")
             .header("xi-api-key", apiKey).post(body.toRequestBody(JSON)).build()
+            .withHeaders(providerHeaders, apiKey, authHeader = null)
         PcmAudio(VendorHttp.bytes(request), 24_000)
     }
 
     // ---- Deepgram ----
 
-    fun deepgram(apiKey: String) = PieceSynthesizer { text, voice, _ ->
+    fun deepgram(
+        apiKey: String, providerHeaders: Map<String, String> = emptyMap(),
+    ) = PieceSynthesizer { text, voice, _ ->
         val request = Request.Builder()
             .url("https://api.deepgram.com/v1/speak?model=$voice&encoding=linear16&sample_rate=24000&container=none")
             .header("Authorization", "Token $apiKey")
             .post(buildJsonObject { put("text", text) }.toString().toRequestBody(JSON)).build()
+            .withHeaders(providerHeaders, apiKey, authHeader = null)
         PcmAudio(VendorHttp.bytes(request), 24_000)
     }
 
@@ -225,12 +279,15 @@ internal object VendorTts {
             "<prosody rate='${if (rate >= 0) "+" else ""}$rate%'>$escaped</prosody></voice></speak>"
     }
 
-    fun azure(region: String, apiKey: String) = PieceSynthesizer { text, voice, speed ->
+    fun azure(
+        region: String, apiKey: String, providerHeaders: Map<String, String> = emptyMap(),
+    ) = PieceSynthesizer { text, voice, speed ->
         val request = Request.Builder().url("https://$region.tts.speech.microsoft.com/cognitiveservices/v1")
             .header("Ocp-Apim-Subscription-Key", apiKey)
             .header("X-Microsoft-OutputFormat", "raw-24khz-16bit-mono-pcm")
             .header("User-Agent", "mika")
             .post(azureSsml(text, voice, speed).toRequestBody("application/ssml+xml".toMediaType())).build()
+            .withHeaders(providerHeaders, apiKey, authHeader = null)
         PcmAudio(VendorHttp.bytes(request), 24_000)
     }
 
@@ -246,12 +303,15 @@ internal object VendorTts {
         put("Speed", ((speed - 1f) * 2f).coerceIn(-2f, 6f))
     }.toString()
 
-    fun tencent(secretId: String, secretKey: String) = PieceSynthesizer { text, voice, speed ->
+    fun tencent(
+        secretId: String, secretKey: String, providerHeaders: Map<String, String> = emptyMap(),
+    ) = PieceSynthesizer { text, voice, speed ->
         val payload = tencentPayload(text, voice, speed)
         val headers = TencentAuth.headers("tts", "TextToVoice", "2019-08-23", payload, secretId, secretKey, region = "ap-guangzhou")
         val request = Request.Builder().url("https://tts.tencentcloudapi.com")
             .apply { headers.forEach { (k, v) -> header(k, v) } }
             .post(payload.toRequestBody(JSON)).build()
+            .withHeaders(providerHeaders, secretKey, authHeader = null)
         val response = VendorStt.parseTencent(VendorHttp.jsonObject(request))
         val audio = response.path("Audio").string() ?: throw ModelError.BadResponse("no audio in response")
         PcmAudio(Base64.getDecoder().decode(audio), 16_000)
@@ -274,12 +334,17 @@ internal object VendorTts {
         }
     }.toString()
 
-    fun xfyun(appId: String, apiKey: String, apiSecret: String) = PieceSynthesizer { text, voice, speed ->
-        val socket = VendorHttp.openSocket(XfyunAuth.url("tts-api.xfyun.cn", "/v2/tts", apiKey, apiSecret))
+    fun xfyun(
+        appId: String, apiKey: String, apiSecret: String, providerHeaders: Map<String, String> = emptyMap(),
+    ) = PieceSynthesizer { text, voice, speed ->
+        val socket = VendorHttp.openSocket(
+            XfyunAuth.url("tts-api.xfyun.cn", "/v2/tts", apiKey, apiSecret),
+            headers = providerHeaders, apiKey = apiKey, authHeader = null,
+        )
         try {
             socket.ws.send(xfyunFrame(appId, text, voice, speed))
             val out = ByteArrayOutputStream()
-            withTimeout(30_000) {
+            VendorHttp.within(30_000, "synthesis") {
                 for (frame in socket.frames) {
                     val root = VendorHttp.json.parseToJsonElement(frame).jsonObject
                     val code = root.path("code").long() ?: 0

@@ -11,7 +11,6 @@ import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityWindowInfo
 import com.wangzan101.mika.BuildConfig
-import com.wangzan101.mika.capsule.CapsuleController
 import com.wangzan101.mika.cap.phone.shell.HelperHub
 import com.wangzan101.mika.cap.phone.shell.ScreencapRaw
 import com.wangzan101.mika.core.device.access.AppAccessPolicy
@@ -36,7 +35,7 @@ class MainScreenWatchPort(
     private val context: Context,
     private val appAccess: AppAccessPolicy,
     private val helper: HelperHub,
-    private val capsule: () -> CapsuleController?,
+    private val capsule: () -> WatchCapsule?,
 ) : MainScreenPort, HintHud {
     override fun jjDumpDirectory() = context.getExternalFilesDir(null)?.resolve("jjdump")
     override fun jjReplayDirectory() = if (BuildConfig.DEBUG) jjDumpDirectory() else null
@@ -136,7 +135,7 @@ class MainScreenWatchPort(
     }
 
     /** 经现有 shell 助手读取主屏；无障碍仍负责前台判断和胶囊避让。 */
-    private suspend fun captureShell(service: ScreenAccessibility, packageName: String, cap: CapsuleController?, rows: List<Int>): MainScreenPort.Capture {
+    private suspend fun captureShell(service: ScreenAccessibility, packageName: String, cap: WatchCapsule?, rows: List<Int>): MainScreenPort.Capture {
         val shell = helper.shell.value ?: return MainScreenPort.Capture.Unavailable
         suspend fun shot(): ScreencapRaw.Frame? = withContext(Dispatchers.IO) {
             if (frontApp(service) != packageName || locked() || !appAccess.current().canShare(packageName)) return@withContext null
@@ -169,7 +168,7 @@ class MainScreenWatchPort(
     }
 
     /** 截一张;胶囊压着要认的地方时先藏起来。返回的 Bitmap 由调用方回收。 */
-    private suspend fun shoot(service: ScreenAccessibility, packageName: String, cap: CapsuleController?): Bitmap? {
+    private suspend fun shoot(service: ScreenAccessibility, packageName: String, cap: WatchCapsule?): Bitmap? {
         if (frontApp(service) != packageName) return null
         val metrics = service.resources.displayMetrics
         val regions = WatchGeometry.recognizeRegions(metrics.widthPixels, metrics.heightPixels)

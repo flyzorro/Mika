@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="voicecall_see_task_page">需要你在任務頁處理，去任務頁看看</string>
-    <string name="voicecall_task_paused">任務暫時停住了</string>
     <string name="voicecall_task_running">正在處理</string>
     <string name="voicecall_task_done">已完成</string>
     <string name="voicecall_task_open">查看執行過程</string>
@@ -23,8 +22,9 @@
     <string name="voicecall_ended_incoming">有電話進來，通話結束</string>
     <string name="voicecall_ended_idle">%1$d 分鐘沒有動靜，通話已結束</string>
     <string name="voicecall_idle_line">還在嗎？沒動靜的話我就先掛了。</string>
-    <string name="voicecall_ended_background">請回到前景再繼續</string>
+    <string name="voicecall_ended_background">請回到 Mika 再繼續</string>
     <string name="voicecall_error_auth">即時語音憑據未通過，去設定裡檢查</string>
+    <string name="voicecall_error_model_unavailable">選定的語音模型不可用，請換一個模型</string>
     <string name="voicecall_error_timeout">連線逾時，再試一次</string>
     <string name="voicecall_error_disconnected">連線中斷了</string>
     <string name="voicecall_error_rate_limited">請求太密，稍後再試</string>
@@ -63,12 +63,11 @@
     <string name="voicecall_log_end_idle">通話結束 · %1$s · 太久沒說話</string>
     <string name="voicecall_log_silent">語音通話 · %1$s · 沒有說話</string>
     <string name="voicecall_log_live">通話中</string>
-    <string name="voicecall_more">更多</string>
-    <string name="voicecall_records">通話記錄</string>
+    <string name="voicecall_records">語音記錄</string>
     <string name="voicecall_records_hint">點一則，到聊天裡看那段</string>
-    <string name="voicecall_records_empty">這個對話還沒有通話記錄</string>
+    <string name="voicecall_records_empty">這個對話還沒有語音記錄</string>
     <string name="voicecall_records_silent">沒有說話</string>
-    <string name="voicecall_settings">通話設定</string>
+    <string name="voicecall_settings">語音設定</string>
     <string name="voicecall_bar">通話中 · 回到通話</string>
     <string name="voicecall_last_call">上次通話 · %1$s</string>
 </resources>

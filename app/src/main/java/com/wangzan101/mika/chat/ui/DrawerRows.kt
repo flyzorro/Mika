@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.wangzan101.mika.ui.components.KeyboardDismissArea
 import androidx.compose.ui.geometry.Rect
@@ -50,13 +51,12 @@ import androidx.compose.ui.unit.toSize
 import com.wangzan101.mika.ui.components.keepsKeyboard
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.OutlinedTextField
+import com.wangzan101.mika.ui.components.MikaTextField
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
-import com.wangzan101.mika.ui.components.cardSurface
 import com.wangzan101.mika.ui.theme.MikaIcons
 import com.wangzan101.mika.ui.theme.MikaTheme
 import com.wangzan101.mika.ui.theme.MikaRadius
@@ -83,6 +83,8 @@ internal fun ConversationEntry(
     showArchivedMark: Boolean = true,
     /** 非项目分组列表(进行中/搜索/归档)里把所属项目用小文件夹标出来。 */
     showProjectMark: Boolean = false,
+    /** 整行往右缩进;项目分组里的对话用 [ProjectRowIndent],和项目名对齐。浅灰底、勾选圈跟着一起缩。 */
+    indent: Dp = 0.dp,
 ) {
     val c = MikaTheme.colors
     val deletable = item.id != null
@@ -92,11 +94,12 @@ internal fun ConversationEntry(
     val bounds = remember { mutableStateOf(Rect.Zero) }
     val row: @Composable () -> Unit = {
         Column(
-            Modifier.padding(horizontal = 12.dp).fillMaxWidth()
+            Modifier.padding(start = DrawerRowOuter + indent, end = DrawerRowOuter).fillMaxWidth()
                 .onGloballyPositioned { bounds.value = Rect(it.positionInWindow(), it.size.toSize()) }
                 // 侧滑时前景必须遮住归档底层，不能让按钮透过标题和时间。
                 .background(c.bg, NavShape)
-                .then(if (item.current) Modifier.cardSurface(c, NavShape) else Modifier)
+                // 当前对话铺一层浅灰,不用阴影卡片
+                .then(if (item.current) Modifier.background(c.fill, NavShape) else Modifier)
                 .clip(NavShape)
                 .then(
                     when {
@@ -115,7 +118,8 @@ internal fun ConversationEntry(
                 )
                 .testTag("conversation-row")
                 .alpha(if (item.enabled || selectable) 1f else 0.45f)
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                // 单行正好 [DrawerRowHeight]:标题行高 22,上下各 7
+                .padding(horizontal = DrawerRowInner, vertical = (DrawerRowHeight - 22.dp) / 2),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (selectable) SelectMark(selected)
@@ -159,7 +163,7 @@ internal fun ConversationRowContent(
             if (showProjectMark && item.projectId != null && !showProjectName) Icon(MikaIcons.Folder, stringResource(R.string.chat_project_shared), Modifier.size(14.dp).testTag("conversation-project"), tint = c.ink3)
             if (item.branch) Icon(MikaIcons.Route, stringResource(R.string.chat_branch_origin), Modifier.size(14.dp).testTag("conversation-branch"), tint = c.ink3)
             if (item.archived && showArchivedMark) Icon(MikaIcons.Archive, stringResource(R.string.drawer_archived), Modifier.size(14.dp).testTag("conversation-archived"), tint = c.ink3)
-            Text(title, Modifier.weight(1f, fill = item.site == null), style = ConversationTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, Modifier.weight(1f, fill = item.site == null), style = if (item.current) ConversationTitleCurrent else ConversationTitle, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (item.site != null) {
                 Text(
                     PageAskCopy.WEB, Modifier.background(c.accentSoft, RoundedCornerShape(MikaRadius.BubbleTail)).padding(horizontal = 6.dp).testTag("conversation-web"),
@@ -208,7 +212,7 @@ internal fun RenameConversationDialog(title: String, onSave: (String) -> Unit, o
         title = { Text(stringResource(R.string.drawer_rename_title)) },
         text = {
             KeyboardDismissArea {
-                OutlinedTextField(
+                MikaTextField(
                     value, { value = it }, Modifier.fillMaxWidth().focusRequester(focus).keepsKeyboard().testTag("rename-conversation-field"),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -226,7 +230,7 @@ internal fun RenameConversationDialog(title: String, onSave: (String) -> Unit, o
 }
 
 /**
- * 删对话前的确认:写明删的是哪个对话;有任务在跑会停掉,绑着定时任务则写明计划会保留。
+ * 删对话前的确认:写明删的是哪个对话;有任务在跑会停掉,绑着定时任务则写明计划会保留,派活开过子对话则写明它们会留着。
  * 和别处删东西的确认一样:右边红字「删除」,左边「取消」。
  */
 @Composable
@@ -235,6 +239,7 @@ internal fun DeleteConversationDialog(title: String, impact: DeleteImpact, onCon
         stringResource(R.string.drawer_delete_body, title),
         if (impact.runningTask) stringResource(R.string.drawer_delete_running) else null,
         if (impact.schedules > 0) trPlural(R.plurals.drawer_delete_schedules, impact.schedules) else null,
+        if (impact.keptChildren > 0) trPlural(R.plurals.drawer_delete_children, impact.keptChildren, impact.keptChildren) else null,
     ).joinToString("\n")
     MikaDialog(
         onDismissRequest = onDismiss,
@@ -257,11 +262,13 @@ internal fun DeleteConversationDialog(title: String, impact: DeleteImpact, onCon
 internal fun DeleteManyConversationsDialog(
     count: Int, runningTasks: Int, schedules: Int,
     onConfirm: () -> Unit, onDismiss: () -> Unit,
+    keptChildren: Int = 0,
 ) {
     val body = listOfNotNull(
         trPlural(R.plurals.drawer_delete_many_body, count, count),
         if (runningTasks > 0) trPlural(R.plurals.drawer_delete_many_running, runningTasks, runningTasks) else null,
         if (schedules > 0) trPlural(R.plurals.drawer_delete_many_schedules, schedules, schedules) else null,
+        if (keptChildren > 0) trPlural(R.plurals.drawer_delete_many_children, keptChildren, keptChildren) else null,
     ).joinToString("\n")
     MikaDialog(
         onDismissRequest = onDismiss,

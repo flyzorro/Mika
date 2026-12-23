@@ -28,6 +28,8 @@ object EvalReport {
         parallel: Int = 1,
         /** 回放评测(evalVariants)里先跑、用来记下路线的原题;单列一节,不计入指标。 */
         originals: List<Pair<TaskScore, Observed>> = emptyList(),
+        /** 跑完没清掉的测试数据(题 id 到说明,例如没删掉的小应用);和数据标记列在同一节。 */
+        leftovers: List<Pair<String, String>> = emptyList(),
     ): String {
         val n = scores.size
         val passed = scores.count { it.first.passed }
@@ -70,8 +72,21 @@ object EvalReport {
         sb.appendLine("| 模型等待占比 | ${percent(scores.sumOf { it.second.modelMs }, wallT)} |")
         sb.appendLine("| 工具执行占比 | ${percent(scores.sumOf { it.second.toolMs }, wallT)} |")
         val waitT = scores.sumOf { it.second.waitMs }
-        // 等界面的时间要工具上报;一条都没有就是没量到,不写 0%
-        sb.appendLine("| 其中等界面占比 | ${if (waitT == 0L) "(暂无数据)" else percent(waitT, wallT)} |")
+        // 为节奏有意停的时间(各调用的 waitMs:动作前的停留、对外动作的间隔);一条都没有就是没量到,不写 0%
+        sb.appendLine("| 其中节奏停留占比 | ${if (waitT == 0L) "(暂无数据)" else percent(waitT, wallT)} |")
+        // 各步耗时拆开(见 StepTiming):等界面稳定、一段一段打字、读控件树、截图、认字、动作本身;旧记录没有就不写
+        // (为节奏停的就是上一行)
+        val stepT = scores.mapNotNull { it.second.metrics }
+        if (stepT.any { it.settleMs + it.typeMs > 0 }) {
+            sb.appendLine("| 其中等界面稳定占比 | ${percent(stepT.sumOf { it.settleMs }, wallT)} |")
+            sb.appendLine("| 其中打字占比 | ${percent(stepT.sumOf { it.typeMs }, wallT)} |")
+        }
+        if (stepT.any { it.readMs + it.shotMs + it.ocrMs + it.gestureMs > 0 }) {
+            sb.appendLine("| 其中读控件树占比 | ${percent(stepT.sumOf { it.readMs }, wallT)} |")
+            sb.appendLine("| 其中截图占比 | ${percent(stepT.sumOf { it.shotMs }, wallT)} |")
+            sb.appendLine("| 其中认屏上文字占比 | ${percent(stepT.sumOf { it.ocrMs }, wallT)} |")
+            sb.appendLine("| 其中动作本身占比 | ${percent(stepT.sumOf { it.gestureMs }, wallT)} |")
+        }
         // 模型、工具之外:等用户回答或同意、重试退避、界面开销;三项加起来是 100%
         val otherT = (wallT - scores.sumOf { it.second.modelMs } - scores.sumOf { it.second.toolMs }).coerceAtLeast(0)
         sb.appendLine("| 其他/等用户占比 | ${percent(otherT, wallT)} |")
@@ -145,7 +160,7 @@ object EvalReport {
 
         sb.appendLine("## 留下的测试数据标记(需人工清理)")
         sb.appendLine()
-        val markers = (originals + scores).mapNotNull { (s, _) -> s.marker?.let { s.id to it } }
+        val markers = (originals + scores).mapNotNull { (s, _) -> s.marker?.let { s.id to it } } + leftovers
         if (markers.isEmpty()) sb.appendLine("无。") else markers.forEach { (id, m) -> sb.appendLine("- $id:$m") }
         return sb.toString()
     }

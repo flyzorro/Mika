@@ -12,7 +12,7 @@ import com.wangzan101.mika.core.model.ModelProtocol
 import com.wangzan101.mika.core.model.ModelRole
 import com.wangzan101.mika.core.model.OpenAiServiceTier
 import com.wangzan101.mika.core.model.PromptCaching
-import com.wangzan101.mika.core.model.usage.TokenBudgetLimits
+import com.wangzan101.mika.core.workspace.AtomicFiles
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -32,8 +32,6 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.Base64
 import com.wangzan101.mika.settings.ProviderStore.Companion.LEGACY_DEFAULT_CONTEXT_TOKENS
 import com.wangzan101.mika.settings.ProviderStore.Companion.USE_MODEL
@@ -43,9 +41,9 @@ import com.wangzan101.mika.settings.ProviderStore.Companion.USE_NONE
 import com.wangzan101.mika.settings.ProviderStore.Companion.get
 
 // 服务商存储:读写配置文件、迁移与修复旧数据
-/** 删掉没有用途、也没有组在用的模型配置。Key 存在服务商上,不受影响。 */
+/** 删掉没有用途、组或对话在用的模型配置。Key 存在服务商上,不受影响。 */
 internal fun ProviderStore.prune() {
-    val used = _roles.value.referenced + _groups.value.flatMap { g -> g.members.map { it.configId } }
+    val used = _roles.value.referenced + _groups.value.flatMap { g -> g.members.map { it.configId } } + externalConfigReferences()
     _configs.value = _configs.value.filter { it.id in used }
 }
 
@@ -175,7 +173,6 @@ internal fun ProviderStore.providerOf(o: JsonObject) = Provider(
     // 旧版本存下的没有这一项:按地址对得上的预设补上(读入后写回文件时记进去)
     sessionHeader = o["sessionHeader"]?.jsonPrimitive?.content ?: ProviderPresets.forBaseUrl(o.str("baseUrl"))?.sessionHeader,
     signIn = o["signIn"]?.jsonPrimitive?.content,
-    dailyTokenBudget = o.positiveLong("dailyTokenBudget")?.takeIf(TokenBudgetLimits::valid),
     serviceTiers = (o["serviceTiers"] as? JsonObject).orEmpty().mapNotNull { (model, raw) ->
         val value = (raw as? JsonPrimitive)?.contentOrNull
         OpenAiServiceTier.entries.firstOrNull { it.requestValue == value }?.let { model to it }
@@ -194,6 +191,8 @@ internal fun ProviderStore.providerOf(o: JsonObject) = Provider(
     ttsModels = (o["ttsModels"] as? JsonArray).orEmpty().mapNotNull {
         (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content?.trim()?.takeIf(String::isNotEmpty)
     }.toSet(),
+    // 旧版本存下的没有这一项:没起备注
+    nickname = Provider.cleanNickname((o["nickname"] as? JsonPrimitive)?.takeIf { it.isString }?.content),
     // 旧版本存下的没有这一项:那时每一家都走过「测试并保存」,按测过算
     savedUntested = o["untested"]?.jsonPrimitive?.booleanOrNull ?: false,
     models = o["models"]?.jsonArray?.map { e ->
@@ -215,6 +214,8 @@ internal fun ProviderStore.providerOf(o: JsonObject) = Provider(
             },
             unsupportedApis = m["unsupportedApis"]?.jsonArray?.map { it.jsonPrimitive.content }.orEmpty(),
             protocols = m["protocols"]?.jsonArray?.mapNotNull { ModelProtocol.of(it.jsonPrimitive.content) }?.takeIf { it.isNotEmpty() },
+            imageOutput = m["imageOutput"]?.jsonPrimitive?.booleanOrNull,
+            videoOutput = m["videoOutput"]?.jsonPrimitive?.booleanOrNull,
         )
     },
 )
@@ -312,7 +313,7 @@ internal fun ProviderStore.configJson(
                     put("id", p.id); put("name", p.name); put("kind", p.kind.name); put("baseUrl", p.baseUrl)
                     p.sessionHeader?.let { put("sessionHeader", it) }
                     p.signIn?.let { put("signIn", it) }
-                    p.dailyTokenBudget?.let { put("dailyTokenBudget", it) }
+                    p.nickname?.let { put("nickname", it) }
                     if (p.serviceTiers.isNotEmpty()) putJsonObject("serviceTiers") {
                         for ((model, tier) in p.serviceTiers) put(model, tier.requestValue)
                     }
@@ -351,6 +352,8 @@ internal fun ProviderStore.configJson(
                                     }
                                     if (m.unsupportedApis.isNotEmpty()) putJsonArray("unsupportedApis") { m.unsupportedApis.forEach { add(it) } }
                                     m.protocols?.takeIf { it.isNotEmpty() }?.let { ps -> putJsonArray("protocols") { ps.forEach { add(it.wire) } } }
+                                    m.imageOutput?.let { put("imageOutput", it) }
+                                    m.videoOutput?.let { put("videoOutput", it) }
                                 }
                             }
                         }
@@ -428,9 +431,7 @@ internal fun ProviderStore.configJson(
 internal fun ProviderStore.keysJson() = buildJsonObject { keys.forEach { (id, v) -> put(id, v) } }.toString()
 
 internal fun ProviderStore.writeAtomically(f: File, text: String) {
-    val tmp = File(f.parentFile, f.name + ".tmp")
-    tmp.writeText(text)
-    Files.move(tmp.toPath(), f.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    AtomicFiles.write(f, text, durable = false)
 }
 
 internal fun ProviderStore.encode(b: ByteArray) = Base64.getEncoder().encodeToString(b)

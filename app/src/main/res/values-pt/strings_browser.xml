@@ -29,11 +29,11 @@
     <string name="browser_downloads">Downloads</string>
     <string name="browser_download_started">Baixando %1$s</string>
     <string name="browser_download_failed_start">Não é possível baixar este arquivo</string>
+    <string name="browser_download_too_large">O arquivo é grande demais para baixar</string>
     <string name="browser_download_empty">Ainda não há downloads</string>
     <string name="browser_download_running">Baixando…</string>
     <string name="browser_download_done">Baixado</string>
     <string name="browser_download_failed">Falha no download</string>
-    <string name="browser_download_open">Abrir</string>
     <string name="browser_download_cancel">Cancelar download</string>
     <string name="browser_download_delete">Excluir</string>
     <string name="browser_download_delete_q">Excluir este download?</string>
@@ -45,7 +45,6 @@
     <string name="browser_permission_location">Localização</string>
     <string name="browser_permission_allow">Permitir</string>
     <string name="browser_permission_block">Bloquear</string>
-    <string name="browser_no_download">O navegador ainda não consegue baixar arquivos.</string>
     <string name="browser_crashed">A página teve um problema e foi fechada. Você pode abri-la de novo.</string>
     <string name="browser_logged_in">Login feito — o Mika também pode usá-lo nas tarefas.</string>
     <string name="browser_desktop">Computador</string>
@@ -135,4 +134,10 @@
     <string name="browser_ask_web">Web</string>
     <string name="browser_ask_app">App</string>
     <string name="browser_ask_handling">A página é sua. Quando terminar, toque em “Concluir”.</string>
+    <string name="browser_app_link_ask_named">Abrir no %1$s?</string>
+    <string name="browser_app_link_ask_any">Abrir em outro app?</string>
+    <string name="browser_app_link_body">Esta página quer abrir um app.</string>
+    <string name="browser_app_link_store_body">O app que esta página quer abrir não está instalado. Abrir a loja de apps?</string>
+    <string name="browser_app_link_open">Abrir</string>
+    <string name="browser_app_link_none">Nenhum app deste telefone consegue abrir este link.</string>
 </resources>

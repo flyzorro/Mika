@@ -8,7 +8,6 @@ import com.wangzan101.mika.cap.sandbox.ShareExporter
 import com.wangzan101.mika.cap.sandbox.SandboxState
 import com.wangzan101.mika.cap.sandbox.SandboxDirs
 import com.wangzan101.mika.cap.sandbox.WorkspaceKey
-import com.wangzan101.mika.core.agent.SpeedFlags
 import com.wangzan101.mika.core.cap.sandbox.SandboxStatus
 import com.wangzan101.mika.core.model.ChatModel
 import com.wangzan101.mika.core.model.Message
@@ -23,6 +22,7 @@ import com.wangzan101.mika.core.model.usage.UsageSource
 import com.wangzan101.mika.core.model.usage.metered
 import com.wangzan101.mika.core.agent.Turn
 import com.wangzan101.mika.chat.ConversationStore
+import com.wangzan101.mika.chat.KeptFiles
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import android.net.Uri
 import android.content.Context
@@ -34,6 +34,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.longClick
 import com.wangzan101.mika.ui.viewer.FileViewerActivity
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -41,6 +42,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.wangzan101.mika.MikaApp
@@ -49,7 +51,6 @@ import com.wangzan101.mika.cap.phone.a11y.DeviceSupport.SETTINGS
 import com.wangzan101.mika.cap.phone.a11y.DeviceSupport.pollUntil
 import com.wangzan101.mika.cap.phone.a11y.DeviceSupport.sh
 import com.wangzan101.mika.core.agent.TaskState
-import com.wangzan101.mika.settings.FeatureFlags
 import com.wangzan101.mika.settings.Prerequisites
 import com.wangzan101.mika.task.ScriptedModel
 import com.wangzan101.mika.task.TaskService
@@ -85,7 +86,6 @@ class ChatScreenDeviceTest {
     private val model = ScriptedModel().apply { intent = "ACT" }
     private val vm get() = (context.applicationContext as MikaApp).chat
     private val anyway = Prerequisites.Check(emptyList())
-    private var savedSpeed: SpeedFlags? = null
 
     @Before
     fun setUp() {
@@ -99,8 +99,6 @@ class ChatScreenDeviceTest {
         // 界面状态是整个进程共用的:等上一个测试的任务全部收尾,再换成新对话,免得接上它的结束状态
         DeviceTaskState.runs.value.forEach { it.cancel() }
         pollUntil(20_000) { DeviceTaskState.busy.value.takeIf { !it } }
-        // 并行开关是持久设置,别的测试(或中途崩掉的)可能留着 true;每个测试自己决定,默认关
-        FeatureFlags.get(context).let { f -> savedSpeed = f.speedFlags(); f.setSpeed(savedSpeed!!.copy(parallelTasks = false)) }
         // 对话页还挂着上一个对话的结束状态时 newConversation 会被当成「忙」而不执行:等它回到空闲,并确认真换成了空对话
         assertNotNull("composer never went idle", pollUntil(20_000) { true.takeIf { !vm.busy() } })
         compose.runOnUiThread { vm.newConversation() }
@@ -117,8 +115,6 @@ class ChatScreenDeviceTest {
         testTasks.modelFactory = TaskEnvironment.defaultModelFactory
         testTasks.lightModelFactory = TaskEnvironment.defaultLightModelFactory
         testTasks.visionModelFactory = TaskEnvironment.defaultVisionModelFactory
-        // 把持久设置还原成本次测试之前的样子,不把设备留在测试用的开关上
-        savedSpeed?.let { FeatureFlags.get(context).setSpeed(it) }
     }
 
     private fun TaskState.active() = this !is TaskState.Succeeded && this !is TaskState.Failed && this !is TaskState.Cancelled && this != TaskState.Idle
@@ -231,12 +227,9 @@ class ChatScreenDeviceTest {
         model.feed("phone_observe", """{"reason":"看看设置首页有什么"}""")
         assertEquals(3, model.awaitCall().number)
         assertNotNull(pollUntil(5_000) { DeviceTaskState.frames.value })
-        // 在跑时一行此刻的进展,下面竖线列出做过的事:动作用模型自己的话,读取写看了哪里(不写模型给读取的用意)。
-        // 此刻在等模型的第 3 次调用,进展行写「正在处理」,最后一步「看了设置」是当前步
-        compose.waitUntil(5_000) { compose.onAllNodesWithText("正在处理").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("看了设置").assertExists()
-        compose.onNodeWithText(ChatCopy.BACKGROUND_NOTE).assertExists()
-        compose.onNodeWithText("先打开系统设置").assertExists()
+        // 在跑时是一张任务卡片(和前台派出的事同一种):此刻这一步写在第二行,展开列出做过的事,读取写看了哪里
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("看了设置").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("s0").assertExists()
         // 能按住说话的机器上输入栏显示语音版灰字,否则是打字版;两种都表示「此刻可以补充」
         compose.onNode(hasText(ChatCopy.placeholder(ComposerMode.Busy, hasHistory = true)) or
             hasText(ChatCopy.voicePlaceholder(ComposerMode.Busy), substring = true)).assertExists()
@@ -265,8 +258,8 @@ class ChatScreenDeviceTest {
         awaitState { it is TaskState.WaitingTakeover }
         compose.waitForIdle()
         assertTrue(vm.ui.value.pip.expanded)
-        compose.onNodeWithText("需要你处理:验证码").assertExists()
-        compose.onNodeWithText("已暂停").assertExists()
+        // 要你处理的事在卡片里:接管那一块带着这件事的名字
+        compose.onNodeWithText("要你接管", substring = true).assertExists()
         shot("06-takeover")
 
         // 展开的小窗和遮罩盖住了对话里的卡片:先收起再点卡片上的按钮
@@ -274,8 +267,8 @@ class ChatScreenDeviceTest {
         compose.waitForIdle()
         compose.onNodeWithText("取消任务").performClick()
         awaitState { it == TaskState.Cancelled }
-        // 停止后补上的交代(脚本模型不写,按记录直接拼)排在「已停止。」下面
-        compose.onNodeWithText("已停止。").assertExists()
+        // 停下后卡片收成一行「名字 · 已取消」,补上的交代(脚本模型不写,按记录直接拼)在下面的灰块里
+        compose.onNodeWithText("已取消", substring = true).assertExists()
         compose.waitUntil(15_000) { compose.onAllNodesWithText("已经停下,停止前做了这些:", substring = true).fetchSemanticsNodes().isNotEmpty() }
         shot("06b-stopped-summary")
 
@@ -288,8 +281,8 @@ class ChatScreenDeviceTest {
         awaitState { it is TaskState.Succeeded }
         compose.waitForIdle()
         assertTrue(compose.onAllNodesWithContentDescription("来源", substring = true).fetchSemanticsNodes().isNotEmpty())
-        // 取消的那一问和办成的这一问各有一个「查看过程」
-        assertEquals(2, compose.onAllNodesWithContentDescription("查看过程").fetchSemanticsNodes().size)
+        // 取消的那一件和办成的这一件各收成一行,各带一个「查看过程」
+        assertEquals(2, compose.onAllNodesWithText("查看过程", substring = true).fetchSemanticsNodes().size)
         shot("07-done")
 
         // 侧栏:点「菜单」打开(侧栏关着时返回交回系统,不再当作打开菜单);侧栏只留主线:搜索、项目、最近的对话、设置
@@ -359,12 +352,50 @@ class ChatScreenDeviceTest {
         }
     }
 
-    /** 并行开关打开:两个对话各跑一个任务,菜单上有小圆点,侧栏「进行中」里点另一个对话切过去。 */
+    @Test
+    fun branchFileCardOpensAfterDeletingTheOriginalChat() {
+        val app = context.applicationContext as MikaApp
+        val store = app.conversations
+        val source = store.newConversation()
+        val workspace = SandboxDirs(context).workspace(WorkspaceKey.Conversation(source)).apply { mkdirs() }
+        val text = "分支里的文档正文"
+        val file = File(workspace, "report.txt").apply { writeText(text) }
+        var branch: String? = null
+        try {
+            val card = runBlocking {
+                com.wangzan101.mika.cap.sandbox.AndroidFdSys.gate.openRead(workspace, file.name).use {
+                    KeptFiles.keep(context, source, it, file.name)
+                }
+            }
+            store.append(source, Turn("生成报告", "已生成报告", "succeeded"), listOf(card))
+            store.setTitle(source, "原报告对话")
+            compose.runOnUiThread { vm.openConversation(source) }
+            compose.onNodeWithText("已生成报告").performTouchInput { longClick() }
+            compose.onNodeWithTag("message-menu-branch").performClick()
+            compose.waitUntil(10_000) { vm.ui.value.conversationId?.let { it != source } == true }
+            branch = requireNotNull(vm.ui.value.conversationId)
+
+            compose.onNodeWithContentDescription("菜单").performClick()
+            compose.onNode(hasTestTag("conversation-row") and hasText("原报告对话")).performTouchInput { longClick() }
+            compose.onNodeWithTag("drawer-menu-delete").performClick()
+            compose.onNodeWithTag("confirm-delete-conversation").performClick()
+            compose.waitUntil(10_000) { !store.exists(source) }
+            compose.onNode(hasTestTag("conversation-row") and hasText("原报告对话 · 分支")).performClick()
+            compose.onNodeWithText(card.name).performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithTag("viewer.text").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(text, substring = true, useUnmergedTree = true).assertIsDisplayed()
+        } finally {
+            if (onTop(FileViewerActivity::class.java)) sh("input keyevent KEYCODE_BACK")
+            runBlocking {
+                if (store.exists(source)) app.conversationDeleter.delete(source)
+                branch?.let { app.conversationDeleter.delete(it) }
+            }
+        }
+    }
+
+    /** 两个对话各跑一个任务,菜单上有小圆点,侧栏「进行中」里点另一个对话切过去。 */
     @Test
     fun otherTaskChipSwitches() {
-        val flags = FeatureFlags.get(context)
-        val prior = flags.speedFlags()
-        flags.setSpeed(prior.copy(parallelTasks = true))
         val models = listOf(ScriptedModel().apply { intent = "ACT" }, ScriptedModel().apply { intent = "ACT" })
         // 模型工厂不只任务开工时取:新对话起标题也在后台另取一次,先后不定。按次数轮换会让第一个任务拿到第二个模型;
         // 改成第一个任务真的问过模型之前都给第一个,之后都给第二个(起标题的那一问哪个模型都固定回答)
@@ -402,7 +433,6 @@ class ChatScreenDeviceTest {
         } finally {
             DeviceTaskState.runs.value.forEach { it.cancel() }
             pollUntil(15_000) { DeviceTaskState.busy.value.takeIf { !it } }
-            flags.setSpeed(prior)
         }
     }
 }

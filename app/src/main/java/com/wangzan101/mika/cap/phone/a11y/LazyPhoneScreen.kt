@@ -1,5 +1,7 @@
 package com.wangzan101.mika.cap.phone.a11y
 
+import com.wangzan101.mika.core.screen.uistate.KeyModifier
+import com.wangzan101.mika.core.screen.uistate.PressKeys
 import com.wangzan101.mika.core.screen.uistate.ActionResult
 import com.wangzan101.mika.core.device.access.AppAccessPolicy
 import com.wangzan101.mika.core.screen.uistate.AfterTaskMarks
@@ -33,7 +35,11 @@ class LazyPhoneScreen(
     private val listApps: suspend () -> List<Pair<String, String>>,
     private val appCopies: suspend () -> List<AppCopy> = { emptyList() },
     override val canShareAudio: Boolean = false,
+    override val canShareImage: Boolean = false,
+    override val canShareVideo: Boolean = false,
     private val calendarBulkWriter: (suspend (List<SystemAction.AddCalendarEvent>) -> SystemActionResult)? = null,
+    /** 音量、媒体键(整机生效):不用接上手机就能按;null 时和别的键一样投给屏幕。 */
+    private val deviceKey: ((Int) -> ActionResult)? = null,
     private val acquire: suspend () -> ScreenPort,
 ) : ScreenPort {
     private val lock = Mutex()
@@ -62,8 +68,14 @@ class LazyPhoneScreen(
 
     override val appAccess: AppAccessPolicy get() = port?.appAccess ?: AppAccessPolicy.ALLOW
     override suspend fun checkAppAccess() { port?.checkAppAccess() }
+    override suspend fun ensureDisplay(): ActionResult {
+        val screen = built() ?: return unavailable()
+        return screen.ensureDisplay()
+    }
 
     override suspend fun openApp(packageName: String, cold: Boolean): ActionResult = built()?.openApp(packageName, cold) ?: unavailable()
+    override suspend fun takeUserApp(): ActionResult = built()?.takeUserApp() ?: unavailable()
+    override suspend fun presentToUser(): ActionResult = port?.presentToUser() ?: ActionResult.Failed("nothing_to_present")
     override suspend fun openAppCopy(packageName: String, userId: Int, cold: Boolean): ActionResult =
         built()?.openAppCopy(packageName, userId, cold) ?: unavailable()
     // 被别的任务占着才会等,那时手机早已接上;没接上就没什么可等
@@ -74,6 +86,10 @@ class LazyPhoneScreen(
     override suspend fun shareText(packageName: String, text: String): ActionResult = built()?.shareText(packageName, text) ?: unavailable()
     override suspend fun shareAudio(packageName: String, path: String, text: String?): ActionResult =
         built()?.shareAudio(packageName, path, text) ?: unavailable()
+    override suspend fun shareImage(packageName: String, path: String, text: String?): ActionResult =
+        built()?.shareImage(packageName, path, text) ?: unavailable()
+    override suspend fun shareVideo(packageName: String, path: String, text: String?): ActionResult =
+        built()?.shareVideo(packageName, path, text) ?: unavailable()
     override suspend fun systemAction(action: SystemAction): SystemActionResult = built()?.systemAction(action) ?: SystemActionResult(unavailable())
     override suspend fun bulkCalendarInsert(events: List<SystemAction.AddCalendarEvent>): SystemActionResult =
         calendarBulkWriter?.invoke(events)
@@ -92,6 +108,8 @@ class LazyPhoneScreen(
     override suspend fun tapXY(x: Int, y: Int) = port?.tapXY(x, y) ?: NO_APP_OPEN
     override suspend fun doubleTapRef(ref: String, snapshotId: String) = port?.doubleTapRef(ref, snapshotId) ?: NO_APP_OPEN
     override suspend fun doubleTapXY(x: Int, y: Int) = port?.doubleTapXY(x, y) ?: NO_APP_OPEN
+    override suspend fun longPressRef(ref: String, snapshotId: String, holdMs: Long) = port?.longPressRef(ref, snapshotId, holdMs) ?: NO_APP_OPEN
+    override suspend fun longPressXY(x: Int, y: Int, holdMs: Long) = port?.longPressXY(x, y, holdMs) ?: NO_APP_OPEN
     override suspend fun typeText(ref: String?, snapshotId: String?, text: String) = port?.typeText(ref, snapshotId, text) ?: NO_APP_OPEN
     override suspend fun clearText(ref: String?, snapshotId: String?) = port?.clearText(ref, snapshotId) ?: NO_APP_OPEN
     override suspend fun typeAt(x: Int, y: Int, text: String) = port?.typeAt(x, y, text) ?: NO_APP_OPEN
@@ -101,7 +119,10 @@ class LazyPhoneScreen(
     override suspend fun idleScroll(fraction: Double): Boolean = port?.idleScroll(fraction) ?: false
     override suspend fun gesture(paths: List<List<Pair<Int, Int>>>, durationMs: Long) = port?.gesture(paths, durationMs) ?: NO_APP_OPEN
     override suspend fun back() = port?.back() ?: NO_APP_OPEN
-    override suspend fun pressKey(keyCode: Int) = port?.pressKey(keyCode) ?: NO_APP_OPEN
+    override suspend fun pressKey(keyCode: Int) =
+        deviceKey?.takeIf { PressKeys.isDeviceKey(keyCode) }?.invoke(keyCode) ?: port?.pressKey(keyCode) ?: NO_APP_OPEN
+    override suspend fun pressChord(modifiers: Set<KeyModifier>, keyCode: Int) = port?.pressChord(modifiers, keyCode) ?: NO_APP_OPEN
+    override suspend fun uiRevision(): Long? = port?.uiRevision()
     override suspend fun waitStable(timeoutMs: Long) = port?.waitStable(timeoutMs) ?: true
     override suspend fun awaitChange(timeoutMs: Long): Boolean = port?.awaitChange(timeoutMs) ?: super.awaitChange(timeoutMs)
     override suspend fun waitFor(condition: String, value: String?, timeoutMs: Long) = port?.waitFor(condition, value, timeoutMs) ?: false
@@ -133,6 +154,12 @@ class LazyPhoneScreen(
     override fun jjDumpDirectory() = port?.jjDumpDirectory()
     override suspend fun quickTap(x: Int, y: Int) = port?.quickTap(x, y) ?: false
     override suspend fun pressAt(x: Int, y: Int, holdMs: Long) = port?.pressAt(x, y, holdMs) ?: false
+    override suspend fun skipScan(thorough: Boolean, ids: List<String>) = port?.skipScan(thorough, ids)
+    override val splashMemory get() = port?.splashMemory ?: com.wangzan101.mika.core.screen.uistate.SplashMemory.None
+    override suspend fun pageContent(cap: Int) = port?.pageContent(cap)
+    override suspend fun clickSkip(key: Int) = port?.clickSkip(key) ?: false
+    override suspend fun tapSkip(x: Int, y: Int) = port?.tapSkip(x, y) ?: false
+    override fun uiChanges() = port?.uiChanges() ?: kotlinx.coroutines.flow.emptyFlow()
 
     private fun empty() = ScreenSnapshot(snapshotId(), null, emptyList(), width, height, hasWindow = false)
 

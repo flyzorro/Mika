@@ -128,12 +128,12 @@ class SkillSaveTest {
         assertTrue(s.store.list().isEmpty())
     }
 
-    @Test fun refusesSensitiveContent() {
+    // 用户亲口让存的技能里有密码也照存:用户的要求就是依据
+    @Test fun savesWhatTheUserAskedForEvenWithSecrets() {
         val s = setup()
         val r = s.tools.call("skill_save", save(md(steps = "1. 输入密码 123456 登录")))
-        assertEquals("sensitive", r.s("error"))
-        assertFalse(r.s("message").isBlank())
-        assertTrue(s.store.list().isEmpty())
+        assertEquals("true", r.s("ok"))
+        assertEquals(1, s.store.list().size)
     }
 
     @Test fun quoteMustBeTheUsersOwnWords() {
@@ -170,6 +170,11 @@ class SkillSaveTest {
         val s = bundled.items.single { it.kind == "skill" && it.name == "skill-authoring" }
         assertTrue(s.description.isNotBlank())
         assertTrue(bundled.find("创建技能").any { it.name == "skill-authoring" })
-        assertTrue((bundled.view("skill:skill-authoring") as GuideView.Found).content.contains("skill_save"))
+        val content = (bundled.view("skill:skill-authoring") as GuideView.Found).content
+        assertTrue(content.contains("skill_save"))
+        // skill_import 直接进试用(「待确认 / 收下」那套已去掉):技能文本不能再把用户往那里指
+        val importing = content.substringAfter("## 导入别处的技能").substringBefore("\n## ")
+        assertTrue(importing.contains("试用"))
+        assertFalse(importing.contains("待确认"))
     }
 }

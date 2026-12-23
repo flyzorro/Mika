@@ -9,8 +9,6 @@
     <string name="file_library_loading">Memuat berkas…</string>
     <string name="file_library_empty">Tidak ada berkas ditemukan</string>
     <string name="file_library_missing">Tidak tersedia</string>
-    <string name="file_library_available">Tersedia</string>
-    <string name="file_library_open">Buka</string>
     <string name="file_library_share">Bagikan</string>
     <string name="file_library_add">Tambahkan ke draf</string>
     <string name="file_library_choose">Pilih percakapan</string>
@@ -47,4 +45,5 @@
     <string name="file_library_type_audio">Audio</string>
     <string name="file_library_type_video">Video</string>
     <string name="file_library_type_other">Berkas lain</string>
+    <string name="file_library_none">Belum ada file</string>
 </resources>

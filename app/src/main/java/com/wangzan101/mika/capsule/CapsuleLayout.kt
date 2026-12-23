@@ -11,6 +11,8 @@ import com.wangzan101.mika.ui.theme.animationsOff
 import com.wangzan101.mika.capsule.CapsuleController.Companion.EDGE_MARGIN_DP
 import com.wangzan101.mika.capsule.CapsuleController.Companion.TOP_GAP_DP
 import com.wangzan101.mika.capsule.CapsuleController.Companion.PILL_DP
+import com.wangzan101.mika.capsule.CapsuleController.Companion.BALL_DP
+import com.wangzan101.mika.capsule.CapsuleController.Companion.SLIVER_DP
 import com.wangzan101.mika.capsule.CapsuleController.Companion.BAR_DP
 import com.wangzan101.mika.capsule.CapsuleController.Companion.SNAP_MS
 
@@ -53,7 +55,10 @@ internal fun CapsuleController.place() {
     val natural = CapsuleDocking.fitY(CapsuleDocking.y(d.fraction, base, dp(PILL_DP)), base, h)
     placedY = CapsuleDocking.fitY(natural, a, h)
     val side = if (d.side == DockSide.Left) Gravity.LEFT else Gravity.RIGHT
-    val offset = if (edgeHidden) CapsuleEdge.offset(d.side, a, room()) else CapsuleDocking.edgeOffset(d.side, a)
+    // 藏起来时窗口还是一颗那么大,整块挪到屏幕外只留半圆(见 [CapsuleEdge.tuckedOffset]):换状态时窗口尺寸不变。
+    // [tuckPending]:收起动效刚放完、内容还是淡没了的一颗,窗口已经先挪过去,下一帧才换半圆
+    val offset = if (edgeHidden || tuckPending) CapsuleEdge.tuckedOffset(d.side, a, room(), dp(BALL_DP - SLIVER_DP))
+        else CapsuleDocking.edgeOffset(d.side, a)
     w.place(OverlayPlacement(Gravity.TOP or side, offset, placedY))
     val left = if (d.side == DockSide.Left) offset else a.width - w.width - offset
     capsuleRect = WatchRect(left, placedY, left + w.width, placedY + w.height)
@@ -83,13 +88,19 @@ internal fun CapsuleController.cardFull(base: DockArea): Int =
 /**
  * 能拖哪里:胶囊和那一条整个能拖;卡片只有按着标题栏能拖(中间上下滑是滚动),放大画面时不能拖。
  * 一颗和胶囊还能长按说话(那一条不能;语音输入设成不用时也不能,长按照旧是点按)。
+ * 关了「长按胶囊直接说话」时长按什么都不做:长按照样截下来(不当成点了一下展开扇形),交给 [ignoreHold] 吞掉。
  */
 internal fun CapsuleController.applyDrag() {
     window?.draggable(drag)
     val talkable = canTalk()
     // 说着说着不能说了(例如这时 App 交到你手上、胶囊换成那一条):这一段丢掉,不发——用户没机会松开选落点
     if (!talkable && talk.active) talk.abort()
-    window?.holdable(talkHold.takeIf { talkable }, CapsuleTalk.HOLD_MS)
+    val hold = when (CapsuleLauncher.longPress(talkable, flags.capsuleHoldToTalk())) {
+        CapsuleLongPress.Talk -> talkHold
+        CapsuleLongPress.Ignore -> ignoreHold
+        CapsuleLongPress.Tap -> null
+    }
+    window?.holdable(hold, CapsuleTalk.HOLD_MS)
     cardWindow?.draggable(cardDrag, cardHandle.takeIf { !zoomed } ?: Rect())
 }
 
@@ -122,7 +133,6 @@ internal fun CapsuleController.snapTo(fromX: Int, y: Int, toX: Int) {
 
 /** 读屏时代替拖动:换到另一边。 */
 internal fun CapsuleController.swapSide() {
-    resetTaps()
     dock = dock.copy(side = if (dock.side == DockSide.Left) DockSide.Right else DockSide.Left)
     flags.setCapsuleDock(dock)
     place()

@@ -3,8 +3,43 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Opt-in, task-scoped incoming SMS only; never request READ_SMS or the default SMS role. -->
+    <!-- 手机数据能力(phonedata)读写短信、通话记录、联系人等,权限由内置助手(shell)授,
+         授不上时这些工具如实报缺权限,原来经界面的做法照样能用。 -->
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-permission android:name="android.permission.WRITE_CALL_LOG" />
+    <uses-permission android:name="android.permission.WRITE_CONTACTS" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+    <!-- 部分系统另加的「读取应用列表」运行时权限(原版安卓没有,声明了也无影响);声明了才授得上,见 phonedata 的 Access.Apps -->
+    <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />
+    <uses-permission android:name="android.permission.health.READ_STEPS" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_SLEEP" />
+    <uses-permission android:name="android.permission.health.READ_DISTANCE" />
+    <uses-permission android:name="android.permission.health.READ_ACTIVE_CALORIES_BURNED" />
+    <uses-permission android:name="android.permission.health.READ_TOTAL_CALORIES_BURNED" />
+    <uses-permission android:name="android.permission.health.READ_WEIGHT" />
+    <uses-permission android:name="android.permission.health.READ_EXERCISE" />
+    <uses-permission android:name="android.permission.health.WRITE_STEPS" />
+    <uses-permission android:name="android.permission.health.WRITE_DISTANCE" />
+    <uses-permission android:name="android.permission.health.WRITE_ACTIVE_CALORIES_BURNED" />
+    <uses-permission android:name="android.permission.health.WRITE_WEIGHT" />
     <!-- 按住说话时录音，转成文字；用户浏览器里的网页要麦克风时也用它。 -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- 用户浏览器里的网页要摄像头（Mika 自己拍照走系统相机，不用这个权限）；网页请求时先弹框问用户。 -->
@@ -17,6 +52,7 @@
     <!-- 沙箱联网时读当前网络的 DNS 服务器 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- 语音通话:通话期间后台持麦走麦克风型前台服务；安卓 12 以下免提切换要改音频路由(普通权限,安装即授)。 -->
@@ -80,6 +116,10 @@
     <!-- list_apps 列出可启动的 App;解析系统权限框所在的包,用于判断「被切走」 -->
     <queries>
         <intent><action android:name="android.telecom.InCallService" /></intent>
+        <!-- 列出手机上登记的语音合成引擎,供系统朗读选择引擎(SystemTtsDiscovery) -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -109,6 +149,12 @@
         <intent>
             <action android:name="android.settings.APPLICATION_DEVELOPMENT_SETTINGS" />
         </intent>
+        <intent>
+            <action android:name="android.settings.SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.DEVICE_INFO_SETTINGS" />
+        </intent>
         <!-- 账号认证器所在的包:没有桌面图标的系统账号登录服务也要看得见,它的登录页冒到主屏上时留给用户处理 -->
         <intent>
             <action android:name="android.accounts.AccountAuthenticator" />
@@ -118,7 +164,9 @@
 
     <application
         android:name=".MikaApp"
-        android:allowBackup="false"
+        android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:label="@string/app_name"
@@ -164,6 +212,17 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay" />
 
+        <!-- 安卓 14 的 Health Connect 要有这个入口才肯给健康权限:系统在权限说明处打开它,落到主界面 -->
+        <activity-alias
+            android:name=".HealthPermissionsRationale"
+            android:exported="true"
+            android:permission="android.permission.START_VIEW_PERMISSION_USAGE"
+            android:targetActivity=".ui.MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW_PERMISSION_USAGE" />
+                <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
+            </intent-filter>
+        </activity-alias>
         <!-- 通知里接管按钮的落点:从通知启动 Activity 才会收起通知栏,让用户直接看到挪到主屏的 App -->
         <activity
             android:name=".takeover.TakeoverActivity"
@@ -180,6 +239,57 @@
             android:exported="false"
             android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.Mika" />
+
+        <!-- 小应用:只从 App 内进(侧栏、卡片、桌面快捷方式都经 App 自己的 intent),不导出。每个小应用在最近任务里各占一格:
+             intent 按小应用 id 区分(setIdentifier),documentLaunchMode 让同一个小应用回到已有的那一格;转屏、深浅色不重建 -->
+        <!-- ChatGPT Skydive 实时操控页那块虚拟屏上的「桌面」:列出 App,点了在那块屏上打开。
+             只由内置助手(shell 身份的 am start)放到那块屏上,所以 exported;不进最近任务。
+             singleTask 保证虚拟屏上始终只有一个桌面实例,再次唤起(含进搜索)复用它并走 onNewIntent -->
+        <activity
+            android:name=".skydive.SkydiveHomeActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.skydive"
+            android:resizeableActivity="true"
+            android:theme="@style/Theme.Mika" />
+
+        <activity
+            android:name=".miniapp.MiniAppActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|density"
+            android:documentLaunchMode="intoExisting"
+            android:exported="false"
+            android:taskAffinity="${applicationId}.miniapp"
+            android:theme="@style/Theme.Mika"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 添加小应用(设计稿 §12.2):别的 App「打开方式」「分享」来的 .mikaapp,也接应用内的导入、目录下载、对话附件。
+             只收 content:// 地址(代码里再拒掉 file:// 和 Mika 自己的内容提供方);先给人看、点了添加才装 -->
+        <activity
+            android:name=".miniapp.MiniAppImportActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|uiMode|density"
+            android:exported="true"
+            android:label="@string/miniapp_import_title"
+            android:taskAffinity="${applicationId}.miniapp"
+            android:theme="@style/Theme.Mika">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:pathPattern=".*\\.mikaapp" />
+                <data android:pathPattern=".*\\..*\\.mikaapp" />
+                <data android:pathPattern=".*\\..*\\..*\\.mikaapp" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/zip" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+        </activity>
 
         <!-- 用户自己打开的终端:只从 App 内进,不导出;转屏不重建,输入法调窗口高度 -->
         <activity
@@ -210,6 +320,15 @@
             android:taskAffinity=""
             android:windowSoftInputMode="stateHidden" />
 
+        <!-- 内置助手只在专用虚拟屏上打开的空白窗口,不接受普通应用启动。 -->
+        <activity
+            android:name=".cap.phone.shell.ScreenOffFocusActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
         <!-- Android Quick Settings binds this service; ordinary apps cannot toggle the capsule through it. -->
         <service android:name=".capsule.CapsuleTileService"
             android:enabled="false"
@@ -233,6 +352,54 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service" />
+        </service>
+
+        <!-- 默认数字助理(app/assist/ 只放这几个入口,实现在 app/assistant/):系统只认 BIND_VOICE_INTERACTION 绑定;
+             RecognitionService 是成为可选助理的硬性要求,只是占位。全名不能改,系统设置里存着它们。
+             MikaAssistActivity 接按 Activity 启动助手的入口(ASSIST / VOICE_COMMAND),有的系统不把语音交互服务交给第三方,只走这条。 -->
+        <activity
+            android:name=".assist.MikaAssistActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <service
+            android:name=".assist.MikaVoiceInteractionService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/voice_interaction" />
+        </service>
+        <service
+            android:name=".assist.MikaVoiceSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+        <service
+            android:name=".assist.MikaRecognitionService"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.speech"
+                android:resource="@xml/recognition_service" />
         </service>
 
         <!-- 主动能力:默认停用,第一次打开功能时由 ProactiveRuntime 启用,系统「通知使用权」列表里才出现;
@@ -282,6 +449,16 @@
                 android:value="Keeps the user-enabled incoming call assistant available while the screen is locked and carries one user-confirmed outgoing call across screen lock, with a visible ongoing notification and no idle audio capture" />
         </service>
 
+        <service
+            android:name=".calls.CallStandbyRecoveryJob"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <service
+            android:name=".media.ReadAloudService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+        <receiver android:name=".media.StopReadingReceiver" android:exported="false" />
         <receiver android:name=".calls.CallNotificationAction" android:exported="false" />
         <!-- AI 电话里请示主人:通知里直接回复的落点,不导出(PendingIntent 指明本组件) -->
         <receiver android:name=".calls.OwnerReplyReceiver" android:exported="false" />
@@ -301,6 +478,32 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the user-enabled WeChat bot connection available so private messages can be handed to the app's existing task service" />
         </service>
+        <service
+            android:name=".discord.DiscordService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the user-enabled Discord bot gateway connection available so private DMs can be handed to the app's existing task service" />
+        </service>
+
+        <service
+            android:name=".slack.SlackService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the user-enabled Slack Socket Mode connection available so private DMs can be handed to the app's existing task service" />
+        </service>
+
+        <service
+            android:name=".telegram.TelegramService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the user-enabled Telegram bot long-polling available so private messages can be handed to the app's existing task service" />
+        </service>
 
         <!--
             电脑连接(MCP):用户在设置里打开、或电脑经 USB 调试打开后才运行,让监听端口在后台也开着;关掉就停。
@@ -311,6 +514,7 @@
             android:name=".mcp.McpService"
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"
+            android:stopWithTask="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
@@ -346,6 +550,17 @@
                 android:resource="@xml/web_files" />
         </provider>
 
+        <!-- 聊天视频卡片:点开时把工作区视频复制到缓存 videoplay/,只把这份副本临时授权给系统播放器 -->
+        <provider
+            android:name=".media.VideoPlaybackFilesProvider"
+            android:authorities="${applicationId}.videoplay"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/video_playback_files" />
+        </provider>
+
         <!-- 对话页附件:相机把照片写进缓存里的 camera/,点开已发附件时复制出的一份在 viewing/;不对外导出,用到时临时授权 -->
         <provider
             android:name=".chat.AttachFilesProvider"
@@ -366,6 +581,17 @@
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/report_files" />
+        </provider>
+
+        <!-- 小应用页面分享、打开文件:cache/miniapp-share/ 里的复制件,以只读地址交出去,不对外导出 -->
+        <provider
+            android:name=".miniapp.MiniAppFilesProvider"
+            android:authorities="${applicationId}.miniappfiles"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/miniapp_files" />
         </provider>
 
         <!-- 走网络代理时 Mika 自己下的更新安装包:只读交给系统安装器,不对外导出,安装时临时授权 -->
@@ -401,12 +627,13 @@
             android:multiprocess="false"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
-        <!-- 开机广播只由系统发出(受保护的广播),按要求导出 -->
+        <!-- 开机广播只由系统发出(受保护的广播),按要求导出;App 更新后(MY_PACKAGE_REPLACED)走和开机一样的恢复 -->
         <receiver
             android:name=".setup.BootRestoreReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
@@ -414,14 +641,6 @@
         </receiver>
         <receiver android:name=".task.TriggerAlarmReceiver" android:exported="false" />
 
-        <!-- 外部脚本建任务的广播入口:对外开放(无权限),由「允许外部脚本建任务」开关 + 每分钟限流 + 来源标记把关 -->
-        <receiver
-            android:name=".task.ExternalScheduleReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.wangzan101.mika.SCHEDULE" />
-            </intent-filter>
-        </receiver>
         <receiver android:name=".teach.TeachReceiver" android:exported="false" />
     </application>
 

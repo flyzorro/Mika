@@ -1,9 +1,9 @@
 package com.wangzan101.mika.core.run.trace
 
+import com.wangzan101.mika.core.workspace.AtomicFiles
+import com.wangzan101.mika.core.workspace.DirQuota
 import java.io.File
 import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 
 internal class TraceDiskFull(val block: String) : IOException("Trace storage limit")
 
@@ -66,8 +66,7 @@ internal class TraceDisk(private val directory: File, private var limit: Long) {
         }
         val tmp = File(file.parentFile, file.name + ".tmp")
         try {
-            tmp.writeBytes(data)
-            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            AtomicFiles.write(file, data, durable = false, temp = tmp)
             free -= delta
         } finally {
             tmp.delete()
@@ -79,13 +78,10 @@ internal class TraceDisk(private val directory: File, private var limit: Long) {
     // Rescan on startup, quota changes or pressure. Normal writes only account for their own delta.
     private fun reclaim(needed: Long) {
         val runs = directory.listFiles().orEmpty().filter { it.isDirectory && RUN_ID.matches(it.name) }
-        val sizes = runs.associateWith { dir -> dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } }
+        val sizes = runs.associateWith(DirQuota::sizeOf)
         free = limit - sizes.values.sum() - active.sumOf(::rootReserve)
         if (free >= needed) return
-        for (dir in runs.filter { it !in active && it !in readers }.sortedBy { it.lastModified() }) {
-            if (dir.deleteRecursively()) free += sizes.getValue(dir)
-            if (free >= needed) break
-        }
+        free += DirQuota.evict(runs.filter { it !in active && it !in readers }.sortedBy { it.lastModified() }, sizes, needed - free)
     }
 
     companion object {

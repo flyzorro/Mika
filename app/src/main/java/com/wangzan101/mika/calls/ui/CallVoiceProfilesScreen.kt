@@ -46,7 +46,7 @@ internal fun CallVoiceProfilesScreen(runtime: CallRuntime, onBack: () -> Unit) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                feedback = CallActionResult(false, e.message ?: failureText)
+                feedback = CallActionResult(false, e.callText() ?: CallText.raw(failureText))
             } finally {
                 busy = false
             }
@@ -54,17 +54,15 @@ internal fun CallVoiceProfilesScreen(runtime: CallRuntime, onBack: () -> Unit) {
     }
 
     PageScaffold(stringResource(R.string.calls_voice_service), onBack, Modifier.testTag("call-voice-profiles")) {
-        FooterNote(stringResource(R.string.calls_voice_profiles_intro))
+        PageIntro(stringResource(R.string.calls_voice_profiles_intro))
         feedback?.let { CallFeedback(it) }
         profiles.forEach { profile ->
             val selected = profile.id == config.activeVoiceProfileId
-            val audioVerified = runtime.voiceProfiles.isAudioVerified(profile.id, config.audioMode)
             MikaCard(Modifier.fillMaxWidth().testTag("call-voice-profile-${profile.id}")) {
                 ListRow(
                     MikaIcons.Mic,
                     profile.name,
-                    stringResource(R.string.calls_voice_profile_subtitle, profile.model,
-                        if (audioVerified) stringResource(R.string.calls_voice_audio_verified) else stringResource(R.string.calls_voice_audio_unverified)),
+                    profile.model,
                     first = true,
                     onClick = { editing = profile },
                 ) {
@@ -98,7 +96,6 @@ internal fun CallVoiceProfilesScreen(runtime: CallRuntime, onBack: () -> Unit) {
             }
         }
         CallPrimaryButton(stringResource(R.string.calls_voice_add), !busy, { adding = true }, Modifier.testTag("call-voice-add"))
-        FooterNote(stringResource(R.string.calls_voice_test_note))
     }
 
     if (adding) CallVoiceProfileDialog(null, busy, { adding = false }) { profile, credentials ->
@@ -118,7 +115,7 @@ internal fun CallVoiceProfilesScreen(runtime: CallRuntime, onBack: () -> Unit) {
         }
     }
     deleting?.let { profile ->
-        AlertDialog(
+        MikaDialog(
             onDismissRequest = { deleting = null },
             title = { Text(stringResource(R.string.calls_voice_delete)) },
             text = { Text(stringResource(R.string.calls_voice_delete_confirm, profile.name)) },
@@ -154,13 +151,14 @@ private fun CallVoiceProfileDialog(
     val configured = profile?.credentialsConfigured == true
     val valid = name.isNotBlank() && endpoint.startsWith("wss://") && model.isNotBlank() &&
         (!legacy || (appId.isBlank() && accessKey.isBlank()) || (appId.isNotBlank() && accessKey.isNotBlank()))
-    AlertDialog(
+    MikaDialog(
         onDismissRequest = { if (!externalBusy) onDismiss() },
         title = { Text(stringResource(if (profile == null) R.string.calls_voice_add else R.string.calls_voice_edit)) },
         text = {
             Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    CallVoiceProtocol.entries.forEach { choice ->
+                    // Gemini Live 从语音目录里选,旧档案库连不上它,这里不给入口。
+                    CallVoiceProtocol.entries.filter { it != CallVoiceProtocol.GEMINI_LIVE }.forEach { choice ->
                         val label = if (choice == CallVoiceProtocol.OPENAI_REALTIME) "OpenAI Realtime" else "Doubao"
                         FilterChip(selected = protocol == choice, enabled = profile == null && !externalBusy,
                             onClick = {
@@ -180,13 +178,13 @@ private fun CallVoiceProfileDialog(
                     }
                 }
                 Text(stringResource(R.string.calls_voice_protocol), style = MaterialTheme.typography.bodySmall, color = MikaTheme.colors.ink3)
-                OutlinedTextField(name, { name = it.take(CallVoiceProfile.MAX_NAME) }, Modifier.fillMaxWidth().testTag("call-voice-name"),
+                MikaTextField(name, { name = it.take(CallVoiceProfile.MAX_NAME) }, Modifier.fillMaxWidth().testTag("call-voice-name"),
                     label = { Text(stringResource(R.string.calls_voice_name)) }, singleLine = true, enabled = !externalBusy)
-                OutlinedTextField(endpoint, { endpoint = it.take(CallVoiceProfile.MAX_ENDPOINT) }, Modifier.fillMaxWidth().testTag("call-voice-endpoint"),
+                MikaTextField(endpoint, { endpoint = it.take(CallVoiceProfile.MAX_ENDPOINT) }, Modifier.fillMaxWidth().testTag("call-voice-endpoint"),
                     label = { Text(stringResource(R.string.calls_voice_endpoint)) }, singleLine = true, enabled = !externalBusy && !openAi)
-                OutlinedTextField(model, { model = it.take(CallVoiceProfile.MAX_MODEL) }, Modifier.fillMaxWidth().testTag("call-voice-model"),
+                MikaTextField(model, { model = it.take(CallVoiceProfile.MAX_MODEL) }, Modifier.fillMaxWidth().testTag("call-voice-model"),
                     label = { Text(stringResource(R.string.calls_voice_model)) }, singleLine = true, enabled = !externalBusy)
-                OutlinedTextField(speaker, { speaker = it.take(CallPolicy.MAX_SPEAKER_CHARS) }, Modifier.fillMaxWidth(),
+                MikaTextField(speaker, { speaker = it.take(CallPolicy.MAX_SPEAKER_CHARS) }, Modifier.fillMaxWidth(),
                     label = { Text(stringResource(R.string.calls_speaker)) }, singleLine = true, enabled = !externalBusy,
                     supportingText = { if (!openAi) Text(stringResource(R.string.calls_speaker_edit_note)) })
                 HorizontalDivider()
@@ -194,18 +192,18 @@ private fun CallVoiceProfileDialog(
                     Checkbox(legacy, { legacy = it }, enabled = !externalBusy)
                     Text(stringResource(R.string.calls_legacy_credentials), style = MaterialTheme.typography.bodySmall)
                 }
-                if (legacy) OutlinedTextField(appId, { appId = it }, Modifier.fillMaxWidth(), label = { Text("App ID") },
+                if (legacy) MikaTextField(appId, { appId = it }, Modifier.fillMaxWidth(), label = { Text("App ID") },
                     singleLine = true, enabled = !externalBusy)
-                OutlinedTextField(
+                MikaTextField(
                     if (legacy) accessKey else apiKey,
                     { if (legacy) accessKey = it else apiKey = it },
                     Modifier.fillMaxWidth().testTag("call-voice-credential"),
-                    label = { Text(if (legacy) "Access Key" else "API Key") },
+                    label = { Text(if (legacy) "Access Key" else stringResource(R.string.voice_field_api_key)) },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     singleLine = true,
                     enabled = !externalBusy,
-                    supportingText = { if (!configured && openAi) Text("OpenAI API Key") else Text(stringResource(if (configured) R.string.calls_voice_credentials_keep else R.string.calls_credentials_note)) },
+                    supportingText = { if (!configured && openAi) Text(stringResource(R.string.calls_voice_openai_key)) else Text(stringResource(if (configured) R.string.calls_voice_credentials_keep else R.string.calls_credentials_note)) },
                 )
             }
         },

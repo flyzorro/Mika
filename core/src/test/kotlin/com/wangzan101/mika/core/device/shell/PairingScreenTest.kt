@@ -99,4 +99,5 @@ class PairingScreenTest {
             PairingScreen.attempt(both, portFound = true, status = BuiltinShellStatus.Failed(BuiltinShellFailure.AuthorizationRevoked), tried = emptySet()),
         )
     }
+
 }

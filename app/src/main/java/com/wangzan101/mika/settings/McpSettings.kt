@@ -1,5 +1,7 @@
 package com.wangzan101.mika.settings
 
+import com.wangzan101.mika.core.remote.RemoteOwnership
+import com.wangzan101.mika.core.workspace.AtomicFiles
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -11,8 +13,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.util.Base64
 
@@ -21,11 +21,14 @@ import java.util.Base64
  * 访问令牌和服务商的 Key 一样经 [KeyCipher] 加密后另存一个文件,第一次要用时生成。
  * 默认关着。
  */
-class McpSettings(private val dir: File, private val cipher: KeyCipher, private val random: SecureRandom = SecureRandom()) {
+class McpSettings(
+    private val dir: File, private val cipher: KeyCipher, private val random: SecureRandom = SecureRandom(),
+    /** 旧版按令牌摘要记任务归属:启动时把当前令牌的摘要交出去,迁到网络令牌位(同 [McpUsbSettings])。 */
+    migrateTaskOwner: (String) -> Unit = {},
+) {
     private val file = File(dir, "mcp.json")
     private val tokenFile = File(dir, "mcp-token.bin")
     private val _enabled: MutableStateFlow<Boolean>
-    private val _historyEnabled: MutableStateFlow<Boolean>
     @Volatile private var cachedToken: String? = null
 
     /** 监听的端口;文件里没写就用 [DEFAULT_PORT]。 */
@@ -36,8 +39,8 @@ class McpSettings(private val dir: File, private val cipher: KeyCipher, private 
     init {
         val o = runCatching { Json.parseToJsonElement(file.readText()) as? JsonObject }.getOrNull()
         _enabled = MutableStateFlow((o?.get("enabled") as? JsonPrimitive)?.booleanOrNull ?: false)
-        _historyEnabled = MutableStateFlow((o?.get("historyEnabled") as? JsonPrimitive)?.booleanOrNull ?: false)
         portValue = (o?.get("port") as? JsonPrimitive)?.intOrNull?.takeIf { it in PORT_RANGE } ?: DEFAULT_PORT
+        if (tokenFile.isFile) runCatching { token() }.getOrNull()?.let { migrateTaskOwner(RemoteOwnership.of(it)) }
     }
 
     /** 换一个监听端口(电脑连接开着时由调用方重绑并重写连接信息);[port] 必须在 [PORT_RANGE] 里。 */
@@ -49,13 +52,6 @@ class McpSettings(private val dir: File, private val cipher: KeyCipher, private 
     }
 
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
-    val historyEnabled: StateFlow<Boolean> = _historyEnabled.asStateFlow()
-
-    /** Applies to authenticated USB and private-network clients; older settings grant no history access. */
-    @Synchronized fun setHistoryEnabled(on: Boolean) {
-        _historyEnabled.value = on
-        save()
-    }
 
     @Synchronized fun setEnabled(on: Boolean) {
         _enabled.value = on
@@ -69,25 +65,21 @@ class McpSettings(private val dir: File, private val cipher: KeyCipher, private 
         return stored?.takeIf { it.length >= MIN_TOKEN }?.also { cachedToken = it } ?: regenerate()
     }
 
-    /** 换一个新令牌:旧的当场失效,连着的电脑要换上新的才能再用。 */
+    /** 换一个新令牌:旧的当场失效,连着的电脑要换上新的才能再用;已交的任务仍归网络令牌位,新令牌照样看得到。 */
     @Synchronized fun regenerate(): String {
         val bytes = ByteArray(32).also(random::nextBytes)
         val token = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
         dir.mkdirs()
-        val tmp = File(dir, tokenFile.name + ".tmp")
-        tmp.writeBytes(cipher.encrypt(token.toByteArray(Charsets.UTF_8)))
-        Files.move(tmp.toPath(), tokenFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        AtomicFiles.write(tokenFile, cipher.encrypt(token.toByteArray(Charsets.UTF_8)), durable = false)
         cachedToken = token
         return token
     }
 
     @Synchronized private fun save() {
         dir.mkdirs()
-        val tmp = File(dir, file.name + ".tmp")
-        tmp.writeText(buildJsonObject {
-            put("enabled", _enabled.value); put("port", port); put("historyEnabled", _historyEnabled.value)
-        }.toString())
-        Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        AtomicFiles.write(file, buildJsonObject {
+            put("enabled", _enabled.value); put("port", port)
+        }.toString(), durable = false)
     }
 
     companion object {

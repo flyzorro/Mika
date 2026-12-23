@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import com.wangzan101.mika.ui.components.DetailNote
 import com.wangzan101.mika.ui.components.MikaDialog
-import androidx.compose.material3.OutlinedTextField
+import com.wangzan101.mika.ui.components.MikaTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -35,20 +35,20 @@ object NetProxyCopy {
     val HINT: String get() = tr(R.string.net_proxy_hint)
     val INVALID: String get() = tr(R.string.net_proxy_invalid)
 
-    /** 设置首页那一行右边:没设写「未设置」,设了写地址。 */
+    /** 高级那一行右边:没设写「未设置」,设了写地址。 */
     fun value(proxy: String): String = NetProxyStore.display(proxy).ifEmpty { tr(R.string.settings_not_set) }
 
     /**
-     * 那一行下面的说明:平时说它管哪些连接;只给容器用的写法、浏览器用不上时照实说。
+     * 那一行下面的说明:平时不写;只给容器用的写法、浏览器用不上时照实说。
      * [browser] 为空表示还没查出浏览器这边的情况。
      */
-    fun subtitle(proxy: String, browser: WebProxy.Mode?): String {
+    fun subtitle(proxy: String, browser: WebProxy.Mode?): String? {
         val address = ProxyAddress.parse(proxy)
         return when {
             address != null && !address.forApp -> tr(R.string.net_proxy_container_only)
             browser == WebProxy.Mode.Unsupported -> tr(R.string.net_proxy_browser_unsupported)
             browser == WebProxy.Mode.SocksWithCredentials -> tr(R.string.net_proxy_browser_socks_auth)
-            else -> tr(R.string.net_proxy_row_sub)
+            else -> null
         }
     }
 }
@@ -64,7 +64,7 @@ fun NetProxyDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> U
         text = {
             Column {
                 DetailNote(NetProxyCopy.SUMMARY, NetProxyCopy.HINT, Modifier.padding(bottom = 4.dp))
-                OutlinedTextField(
+                MikaTextField(
                     text, { text = it }, Modifier.fillMaxWidth().padding(top = 8.dp).testTag("net-proxy-input"),
                     singleLine = true, isError = !ok, placeholder = { Text("http://127.0.0.1:7890") },
                 )

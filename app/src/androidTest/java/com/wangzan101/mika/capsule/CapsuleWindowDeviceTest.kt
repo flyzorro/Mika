@@ -1,19 +1,26 @@
 package com.wangzan101.mika.capsule
 
 import android.app.UiAutomation
+import android.content.Context
 import android.graphics.Bitmap
+import android.os.PowerManager
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.wangzan101.mika.ChineseUi
 import com.wangzan101.mika.MikaApp
+import com.wangzan101.mika.R
 import com.wangzan101.mika.cap.phone.a11y.DeviceSupport
 import com.wangzan101.mika.cap.phone.a11y.DeviceSupport.pollUntil
 import com.wangzan101.mika.cap.phone.a11y.GestureTapTestActivity
 import com.wangzan101.mika.cap.phone.a11y.ScreenAccessibility
+import com.wangzan101.mika.i18n.tr
 import com.wangzan101.mika.settings.FeatureFlags
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -32,11 +39,13 @@ class CapsuleWindowDeviceTest {
     @Test fun closedCardLeavesNoPixelsBehind() {
         val service = DeviceSupport.service()
         val oldMode = flags.capsuleMode()
-        val oldQuit = flags.quitRequested()
+        val oldHideAtEdge = flags.capsuleHideAtEdge()
+        val oldSlots = flags.capsuleSlots()
         try {
-            flags.setQuitRequested(false)
+            flags.setCapsuleHideAtEdge(false)
+            flags.setCapsuleSlots(CapsuleLauncher.DEFAULT)
             flags.setCapsuleMode(CapsuleMode.Always)
-            instrumentation.runOnMainSync { app.capsule.resume() } // 胶囊控制器只在主线程上动窗口
+            instrumentation.runOnMainSync { app.capsule.refresh() } // 胶囊控制器只在主线程上动窗口
             DeviceSupport.startTestActivity(Display.DEFAULT_DISPLAY, GestureTapTestActivity::class.java)
             assertNotNull("test page did not open", pollUntil(5_000) { findText(service, "taps:0") })
             Thread.sleep(300) // 等页面进入动画结束,再记录用于判断残帧的静态基准
@@ -44,8 +53,7 @@ class CapsuleWindowDeviceTest {
             Thread.sleep(3_500) // 等胶囊入场动效(约 272ms)结束并走完空闲淡出(CapsuleFade.IDLE_MS=3s,alpha 1→0.4);否则基准是全不透明,而关卡片耗时>3s 时胶囊已淡出,会被误判成残帧
             val baseline = screenshot()
 
-            assertTrue("idle capsule was not clickable", click(service, CapsuleCopy.IDLE))
-            assertNotNull("card did not open", pollUntil(5_000) { find(service, CardCopy.COLLAPSE) })
+            openCardFromArc(service, tr(R.string.recommendations_title))
             val opened = pollUntil(5_000) { changedFraction(baseline, screenshot()).takeIf { it > 0.002f } }
             assertNotNull("card did not visibly change the page", opened)
 
@@ -62,9 +70,10 @@ class CapsuleWindowDeviceTest {
             )
         } finally {
             find(service, CardCopy.COLLAPSE)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            flags.setCapsuleSlots(oldSlots)
+            flags.setCapsuleHideAtEdge(oldHideAtEdge)
             flags.setCapsuleMode(oldMode)
-            flags.setQuitRequested(oldQuit)
-            instrumentation.runOnMainSync { app.capsule.resume() } // 胶囊控制器只在主线程上动窗口
+            instrumentation.runOnMainSync { app.capsule.refresh() } // 胶囊控制器只在主线程上动窗口
             instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         }
     }
@@ -73,16 +82,17 @@ class CapsuleWindowDeviceTest {
     @Test fun openedCardReachesFullCenteredGeometry() {
         val service = DeviceSupport.service()
         val oldMode = flags.capsuleMode()
-        val oldQuit = flags.quitRequested()
+        val oldHideAtEdge = flags.capsuleHideAtEdge()
+        val oldSlots = flags.capsuleSlots()
         try {
-            flags.setQuitRequested(false)
+            flags.setCapsuleHideAtEdge(false)
+            flags.setCapsuleSlots(CapsuleLauncher.DEFAULT)
             flags.setCapsuleMode(CapsuleMode.Always)
-            instrumentation.runOnMainSync { app.capsule.resume() } // 胶囊控制器只在主线程上动窗口
+            instrumentation.runOnMainSync { app.capsule.refresh() } // 胶囊控制器只在主线程上动窗口
             DeviceSupport.startTestActivity(Display.DEFAULT_DISPLAY, GestureTapTestActivity::class.java)
             assertNotNull("test page did not open", pollUntil(5_000) { findText(service, "taps:0") })
             assertNotNull("idle capsule did not appear", pollUntil(15_000) { find(service, CapsuleCopy.IDLE) })
-            assertTrue("idle capsule was not clickable", click(service, CapsuleCopy.IDLE))
-            assertNotNull("card did not open", pollUntil(5_000) { find(service, CardCopy.COLLAPSE) })
+            openCardFromArc(service, tr(R.string.capsule_arc_ask_screen))
 
             // 参照 = 测试页窗口(铺满主屏可用区);卡片窗口 = 里面有收起按钮(×)的那个浮层窗口
             val screen = windowBounds(service) { it.text?.toString() == "taps:0" } ?: error("test page window not found")
@@ -97,11 +107,96 @@ class CapsuleWindowDeviceTest {
             )
         } finally {
             find(service, CardCopy.COLLAPSE)?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            flags.setCapsuleSlots(oldSlots)
+            flags.setCapsuleHideAtEdge(oldHideAtEdge)
             flags.setCapsuleMode(oldMode)
-            flags.setQuitRequested(oldQuit)
-            instrumentation.runOnMainSync { app.capsule.resume() } // 胶囊控制器只在主线程上动窗口
+            instrumentation.runOnMainSync { app.capsule.refresh() } // 胶囊控制器只在主线程上动窗口
             instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         }
+    }
+
+    /** 开启「贴边自动隐藏」后,初次出现与熄屏唤醒重新出现都应直接保持贴边半圆与闲置透明度,不再先弹出完整图标 3 秒。 */
+    @Test fun edgeAutoHideStaysTuckedOnAppearAndScreenWake() {
+        val service = DeviceSupport.service()
+        val oldMode = flags.capsuleMode()
+        val oldHideAtEdge = flags.capsuleHideAtEdge()
+        val oldOpacity = flags.capsuleIdleOpacity()
+        val power = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val revealLabel = tr(R.string.capsule_edge_reveal)
+        fun readTuckState(): Pair<Boolean, Float> {
+            var hidden = false
+            var currentAlpha = 1f
+            instrumentation.runOnMainSync {
+                hidden = app.capsule.edgeHidden
+                currentAlpha = app.capsule.alpha
+            }
+            return hidden to currentAlpha
+        }
+        try {
+            DeviceSupport.sh("input keyevent 224")
+            DeviceSupport.sh("wm dismiss-keyguard")
+            flags.setCapsuleMode(CapsuleMode.Off)
+            assertNotNull("capsule did not hide before test", pollUntil(5_000) { true.takeIf { !app.capsule.showing.value } })
+            DeviceSupport.startTestActivity(Display.DEFAULT_DISPLAY, GestureTapTestActivity::class.java)
+            assertNotNull("test page did not open", pollUntil(5_000) { findText(service, "taps:0") })
+            flags.setCapsuleIdleOpacity(CapsuleIdleOpacity.P40)
+            flags.setCapsuleHideAtEdge(true)
+            flags.setCapsuleMode(CapsuleMode.Always)
+            instrumentation.runOnMainSync { app.capsule.refresh() }
+            assertNotNull("capsule did not show on start", pollUntil(15_000) { true.takeIf { app.capsule.showing.value } })
+
+            val (initialHidden, initialAlpha) = readTuckState()
+            assertTrue("capsule should appear tucked at edge without waiting 3s", initialHidden)
+            assertEquals(CapsuleIdleOpacity.P40.alpha, initialAlpha, 0.001f)
+            // 贴边半圆和一颗共用同一块窗口(整块在屏幕外,只露半圆),所以量的是半圆自己的节点,不是窗口
+            val edgeNode = pollUntil(5_000) { find(service, revealLabel) }
+                ?: error("edge capsule reveal node not found on appear")
+            val edgeBounds = android.graphics.Rect().also(edgeNode::getBoundsInScreen)
+            assertTrue("half-circle should be narrower than tall: $edgeBounds", edgeBounds.width() < edgeBounds.height())
+            assertNull("full idle ball should not appear on start", find(service, CapsuleCopy.IDLE))
+
+            assertTrue("edge capsule was not clickable", click(service, revealLabel))
+            assertNotNull("idle ball did not reveal on tap", pollUntil(5_000) { find(service, CapsuleCopy.IDLE) })
+            assertFalse("capsule should no longer be edge-hidden after tap", readTuckState().first)
+
+            DeviceSupport.sh("input keyevent 223")
+            assertNotNull("screen did not turn off", pollUntil(5_000) { true.takeIf { !power.isInteractive && !app.capsule.showing.value } })
+
+            DeviceSupport.sh("input keyevent 224")
+            DeviceSupport.sh("wm dismiss-keyguard")
+            assertNotNull("capsule did not resume after wake", pollUntil(10_000) { true.takeIf { power.isInteractive && app.capsule.showing.value } })
+
+            val (wakeHidden, wakeAlpha) = readTuckState()
+            assertTrue("capsule should stay tucked on screen wake without waiting 3s", wakeHidden)
+            assertEquals(CapsuleIdleOpacity.P40.alpha, wakeAlpha, 0.001f)
+            assertNotNull("edge capsule reveal node not found after wake", pollUntil(5_000) { find(service, revealLabel) })
+            assertNull("full idle ball should not pop out on screen wake", find(service, CapsuleCopy.IDLE))
+
+            assertTrue("edge capsule was not clickable after wake", click(service, revealLabel))
+            assertNotNull("idle ball did not reveal on tap after wake", pollUntil(5_000) { find(service, CapsuleCopy.IDLE) })
+            assertNotNull("revealed ball did not tuck again after idle delay", pollUntil(6_000) {
+                true.takeIf { readTuckState().first && find(service, revealLabel) != null }
+            })
+        } finally {
+            DeviceSupport.sh("input keyevent 224")
+            DeviceSupport.sh("wm dismiss-keyguard")
+            flags.setCapsuleIdleOpacity(oldOpacity)
+            flags.setCapsuleHideAtEdge(oldHideAtEdge)
+            flags.setCapsuleMode(oldMode)
+            instrumentation.runOnMainSync { app.capsule.refresh() }
+            instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        }
+    }
+
+    /**
+     * 点胶囊现在先展开扇形,再点扇形里的 [entry] 进卡片。两个用例都挑不弹键盘的入口(「打字」会弹,键盘会搅乱残帧比对和卡片高度):
+     * 残帧用「常用任务」(卡片按内容高,不截屏);几何用「问这一屏」(对话卡片,固定满高)。
+     */
+    private fun openCardFromArc(service: ScreenAccessibility, entry: String) {
+        assertTrue("idle capsule was not clickable", click(service, CapsuleCopy.IDLE))
+        assertNotNull("arc did not open", pollUntil(5_000) { find(service, entry) })
+        assertTrue("arc entry $entry was not clickable", click(service, entry))
+        assertNotNull("card did not open", pollUntil(5_000) { find(service, CardCopy.COLLAPSE) })
     }
 
     /** 第一个有节点满足 [match] 的窗口的屏幕边界;没有为 null。浮层窗口不经 uiautomator,只有自己服务看得见。 */

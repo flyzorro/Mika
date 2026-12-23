@@ -1,10 +1,14 @@
 package com.wangzan101.mika.settings
 
 import com.wangzan101.mika.BuildConfig
+import com.wangzan101.mika.R
 import com.wangzan101.mika.core.cap.mcp.HttpMcpEndpoint
 import com.wangzan101.mika.core.cap.mcp.LegacySseMcpEndpoint
 import com.wangzan101.mika.core.cap.mcp.McpCatalog
+import com.wangzan101.mika.core.cap.mcp.McpEndpoint
 import com.wangzan101.mika.core.cap.mcp.McpOAuth
+import com.wangzan101.mika.core.cap.mcp.McpRpcEndpoint
+import com.wangzan101.mika.core.cap.mcp.ResilientMcpEndpoint
 import com.wangzan101.mika.core.cap.mcp.McpOAuthException
 import com.wangzan101.mika.core.cap.mcp.McpOAuthTokens
 import com.wangzan101.mika.core.cap.mcp.McpPackageSpec
@@ -20,7 +24,9 @@ import com.wangzan101.mika.core.net.LocalHosts
 import com.wangzan101.mika.core.net.NetProxy
 import com.wangzan101.mika.core.model.oauth.LoopbackCallback
 import com.wangzan101.mika.core.run.ResourceScope
+import com.wangzan101.mika.core.workspace.AtomicFiles
 import com.wangzan101.mika.core.workspace.SandboxError
+import com.wangzan101.mika.i18n.tr
 import com.wangzan101.mika.mcp.McpPackageConsent
 import com.wangzan101.mika.mcp.McpPackageProvisioner
 import kotlinx.coroutines.async
@@ -28,6 +34,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,13 +46,12 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.io.Closeable
+import java.io.IOException
+import java.nio.file.Files
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -115,6 +121,13 @@ class McpServerStore(
     private val json = Json { prettyPrint = true; ignoreUnknownKeys = true; encodeDefaults = true }
     private val _servers = MutableStateFlow(loadServers())
     val servers: StateFlow<List<McpServerConfig>> = _servers.asStateFlow()
+    // 启动时只取界面摘要。暂时读不到不妨碍打开设置,但空摘要绝不能拿来写回。
+    private val _savedTokenIds = MutableStateFlow(emptySet<String>())
+    init {
+        try { loadSecrets() } catch (_: IOException) { /* 下次读取时再取摘要 */ }
+    }
+    /** 当前在本机加密存储里保存了自定义访问令牌的 server id 集合（不含 OAuth 与预设字段秘密）。 */
+    val savedTokenIds: StateFlow<Set<String>> = _savedTokenIds.asStateFlow()
     private val oauth = McpOAuth(http)
     private val tokenJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val fieldSecrets = McpFieldSecrets(::loadSecrets, ::saveSecrets)
@@ -128,30 +141,58 @@ class McpServerStore(
 
     @Synchronized fun add(config: McpServerConfig, token: String? = null): Result<McpServerConfig> {
         validate(config)?.let { return Result.failure(IllegalArgumentException(it)) }
+        if (_servers.value.any { it.id == config.id }) return Result.failure(IllegalArgumentException("duplicate server id"))
         val next = _servers.value + config
-        saveConfigs(next)
-        _servers.value = next
-        if (!token.isNullOrBlank()) setToken(config.id, token)
-        return Result.success(config)
+        return try {
+            // 先写凭据,配置最后落盘。两份都成功后才让界面和任务看到新服务器。
+            if (token.isNullOrBlank()) {
+                saveConfigs(next)
+            } else {
+                val previous = loadSecrets()
+                val updated = previous + (config.id to token.trim())
+                writeSecrets(updated)
+                try {
+                    saveConfigs(next)
+                } catch (failure: Exception) {
+                    // 回滚也失败时仍不发布配置,并保留两次错误供诊断。
+                    try { writeSecrets(previous) } catch (rollback: Exception) { failure.addSuppressed(rollback) }
+                    throw failure
+                }
+                _savedTokenIds.value = tokenIdsFrom(updated)
+            }
+            _servers.value = next
+            Result.success(config)
+        } catch (failure: Exception) {
+            Result.failure(java.io.IOException("Could not save MCP server. Please retry.", failure))
+        }
     }
 
     @Synchronized fun update(config: McpServerConfig): Result<McpServerConfig> {
         validate(config)?.let { return Result.failure(IllegalArgumentException(it)) }
+        val previous = _servers.value.firstOrNull { it.id == config.id }
         val next = _servers.value.map { if (it.id == config.id) config else it }
         saveConfigs(next)
         _servers.value = next
+        if (previous != null && connectionChanged(previous, config)) {
+            _health.update { it - config.id }
+        }
         return Result.success(config)
     }
 
+    private fun connectionChanged(old: McpServerConfig, new: McpServerConfig): Boolean =
+        old.url != new.url || old.transport != new.transport || old.command != new.command ||
+            old.auth != new.auth || old.headers != new.headers ||
+            old.allowLocalHttp != new.allowLocalHttp || old.allowedTools != new.allowedTools ||
+            old.fieldValues != new.fieldValues
+
     @Synchronized fun remove(id: String) {
+        val secrets = loadSecrets()
         val next = _servers.value.filterNot { it.id == id }
         saveConfigs(next)
         _servers.value = next
-        val secrets = loadSecrets().toMutableMap()
-        val hadToken = secrets.remove(id) != null
-        val hadOAuth = secrets.remove("oauth:$id") != null
-        if (hadToken || hadOAuth) saveSecrets(secrets)
-        fieldSecrets.clear(id)
+        _health.update { it - id }
+        val kept = secrets.filterKeys { it != id && it != "oauth:$id" && !it.startsWith("field:$id:") }
+        if (kept.size != secrets.size) saveSecrets(kept)
     }
 
     @Synchronized fun setEnabled(id: String, enabled: Boolean) {
@@ -160,13 +201,26 @@ class McpServerStore(
         _servers.value = next
     }
 
-    @Synchronized fun token(id: String): String? = loadSecrets()[id]
+    @Synchronized fun token(id: String): String? = loadSecrets()[id]?.takeIf { it.isNotBlank() }
+
+    @Synchronized fun hasToken(id: String): Boolean = id in _savedTokenIds.value
 
     @Synchronized fun setToken(id: String, token: String?) {
         val secrets = loadSecrets().toMutableMap()
-        if (token.isNullOrBlank()) secrets.remove(id) else secrets[id] = token.trim()
-        saveSecrets(secrets)
+        val normalized = token?.trim()?.takeIf { it.isNotEmpty() }
+        val changed = if (normalized == null) {
+            secrets.remove(id) != null
+        } else {
+            secrets.put(id, normalized) != normalized
+        }
+        if (changed) {
+            saveSecrets(secrets)
+            _health.update { it - id }
+        }
     }
+
+    /** 清空指定外部 MCP server 已保存的访问令牌，并清除过期的连接健康缓存。 */
+    @Synchronized fun clearToken(id: String) = setToken(id, null)
 
     @Synchronized fun secret(configId: String, fieldId: String): String? = fieldSecrets.get(configId, fieldId)
 
@@ -270,6 +324,10 @@ class McpServerStore(
 
     fun validate(config: McpServerConfig): String? {
         if (config.name.isBlank()) return "name is required"
+        if (config.previewChars <= 0) return "previewChars must be greater than zero"
+        // 和各传输的客户端一致:stdio 最长 3600 s,HTTP/SSE 最长 600 s
+        val maxTimeoutSec = if (config.transport == "stdio") 3600 else 600
+        if (config.timeoutSec !in 1..maxTimeoutSec) return "timeout must be 1..$maxTimeoutSec seconds"
         config.presetSnapshot?.let { snapshot ->
             val secretIds = snapshot.fields.filter { it.secret }.map { it.id }.toSet()
             val leaked = secretIds.intersect(config.fieldValues.keys)
@@ -300,15 +358,7 @@ class McpServerStore(
 
     suspend fun test(config: McpServerConfig, workspace: String = SETTINGS_WORKSPACE): Result<McpTestResult> {
         validate(config)?.let { return Result.failure(IllegalArgumentException(it)) }
-        val headers = try {
-            authHeaders(config)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            _health.update { it + (config.id to healthFailure(e)) }
-            return Result.failure(e)
-        }
-        val endpoint = open(config, headers, workspace).getOrElse { e ->
+        val endpoint = openOnce(config, workspace).getOrElse { e ->
             _health.update { it + (config.id to healthFailure(e)) }
             return Result.failure(e)
         }
@@ -396,7 +446,9 @@ class McpServerStore(
         workspace: String,
     ): Result<McpConnection> {
         val result = try {
-            open(config, if (config.transport == "stdio") emptyMap() else authHeaders(config), workspace)
+            // 已保存的旧配置也要逐个校验,避免连上后构造 McpConnection 时中断整组。
+            validate(config)?.let { throw IllegalArgumentException(it) }
+            open(config, workspace)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -422,11 +474,20 @@ class McpServerStore(
         return connection
     }
 
-    private suspend fun open(
+    /**
+     * 任务里用的连接:连接中途断了(SSE 流断、stdio 进程退出、会话 404)时下一次调用先重新连接握手,
+     * 不让之后每次调用都等满超时。
+     */
+    private suspend fun open(config: McpServerConfig, workspace: String): Result<McpEndpoint> =
+        openOnce(config, workspace).map { first ->
+            ResilientMcpEndpoint(first) { openOnce(config, workspace).getOrThrow() }
+        }
+
+    /** 连一次;HTTP 两种传输的请求头(含 OAuth 令牌)每次请求时现取,过期按已有逻辑刷新。 */
+    private suspend fun openOnce(
         config: McpServerConfig,
-        headers: Map<String, String>,
         workspace: String,
-    ): Result<com.wangzan101.mika.core.cap.mcp.McpEndpoint> = try {
+    ): Result<McpRpcEndpoint> = try {
         when (config.transport) {
             "stdio" -> {
                 val launcher = stdio ?: throw IllegalStateException("stdio MCP servers are not available on this build")
@@ -447,18 +508,20 @@ class McpServerStore(
                     serverId = config.id, command = argv, launcher = launcher, workspace = workspace,
                     environment = environment, timeoutSec = config.timeoutSec,
                     clientName = "Mika", clientVersion = BuildConfig.VERSION_NAME,
-                ).map { it as com.wangzan101.mika.core.cap.mcp.McpEndpoint }
+                ).map { it as McpRpcEndpoint }
             }
             "http-sse" -> LegacySseMcpEndpoint.connect(
                 serverId = config.id, url = config.url, http = http,
-                headers = headers, timeoutSec = config.timeoutSec,
+                timeoutSec = config.timeoutSec,
                 clientName = "Mika", clientVersion = BuildConfig.VERSION_NAME,
-            ).map { it as com.wangzan101.mika.core.cap.mcp.McpEndpoint }
+                headerSource = { authHeaders(config) },
+            ).map { it as McpRpcEndpoint }
             else -> HttpMcpEndpoint.connect(
                 serverId = config.id, url = config.url, http = http,
-                headers = headers, timeoutSec = config.timeoutSec,
+                timeoutSec = config.timeoutSec,
                 clientName = "Mika", clientVersion = BuildConfig.VERSION_NAME,
-            ).map { it as com.wangzan101.mika.core.cap.mcp.McpEndpoint }
+                headerSource = { authHeaders(config) },
+            ).map { it as McpRpcEndpoint }
         }
     } catch (e: CancellationException) {
         throw e
@@ -510,15 +573,16 @@ class McpServerStore(
         validate(config)?.let { return Result.failure(IllegalArgumentException(it)) }
         val serverUrl = config.url.toHttpUrlOrNull() ?: return Result.failure(IllegalArgumentException("invalid URL"))
         return try {
-            Result.success(LoopbackCallback.open().use { callback ->
+            val callback = withContext(Dispatchers.IO) { LoopbackCallback.open() }
+            Result.success(callback.use { cb ->
                 val server = oauth.discover(serverUrl)
-                val redirect = callback.redirectUri(LoopbackCallback.HOST)
+                val redirect = cb.redirectUri(LoopbackCallback.HOST)
                 val registration = oauth.register(server, redirect)
                 val attempt = oauth.newAttempt(redirect)
                 openBrowser(oauth.authorizeUrl(server, registration, attempt, server.resource))
                 var tokens: McpOAuthTokens? = null
                 var failure: Exception? = null
-                callback.await(
+                cb.await(
                     timeoutMs = 5 * 60_000L,
                     accept = { it["state"] == attempt.state },
                 ) { params ->
@@ -552,10 +616,10 @@ class McpServerStore(
     private fun healthFailure(e: Throwable): McpHealth =
         McpHealth(false, e.message ?: e.javaClass.simpleName, emptyList(), System.currentTimeMillis())
 
-    private fun oauthPage(ok: Boolean): String = if (ok) {
-        "<html><body><h3>Mika: 登录成功</h3><p>Sign-in complete. You can return to Mika.</p></body></html>"
-    } else {
-        "<html><body><h3>Mika: 登录失败</h3><p>Sign-in failed. Return to Mika and try again.</p></body></html>"
+    /** 回调后浏览器里显示的那一页,按界面语言写。 */
+    internal fun oauthPage(ok: Boolean): String {
+        val text = tr(if (ok) R.string.mcp_oauth_page_ok else R.string.mcp_oauth_page_failed)
+        return "<html><body><h3>Mika</h3><p>$text</p></body></html>"
     }
 
     private fun loadServers(): List<McpServerConfig> = runCatching {
@@ -565,19 +629,40 @@ class McpServerStore(
 
     private fun saveConfigs(configs: List<McpServerConfig>) = atomicWrite(file) { json.encodeToString(configs) }
 
-    private fun loadSecrets(): Map<String, String> = runCatching {
-        if (!secretsFile.isFile) emptyMap()
-        else {
-            val text = String(cipher.decrypt(secretsFile.readBytes()), Charsets.UTF_8)
-            val obj = Json.parseToJsonElement(text).jsonObject
-            obj.entries.associate { (k, v) -> k to v.jsonPrimitive.content }
+    /** 只有确认文件不存在才从空表开始。读取失败必须中止本次修改,下次操作重新读取。 */
+    private fun loadSecrets(): Map<String, String> {
+        val secrets = try {
+            if (Files.notExists(secretsFile.toPath())) emptyMap() else readSecrets()
+        } catch (_: Exception) {
+            // 解析异常可能带有原始内容,不能把异常消息展示给用户。
+            throw IOException("Could not read MCP credentials. Please retry.")
         }
-    }.getOrDefault(emptyMap())
+        _savedTokenIds.value = tokenIdsFrom(secrets)
+        return secrets
+    }
 
-    private fun saveSecrets(secrets: Map<String, String>) {
+    private fun readSecrets(): Map<String, String> {
+        val text = cipher.decrypt(secretsFile.readBytes()).decodeToString(throwOnInvalidSequence = true)
+        return Json.parseToJsonElement(text).jsonObject.mapValues { (_, value) ->
+            require(value is JsonPrimitive && value.isString)
+            value.content
+        }
+    }
+
+    private fun writeSecrets(secrets: Map<String, String>) {
         val text = JsonObject(secrets.mapValues { JsonPrimitive(it.value) }).toString()
         atomicWriteBytes(secretsFile) { cipher.encrypt(text.toByteArray(Charsets.UTF_8)) }
     }
+
+    private fun saveSecrets(secrets: Map<String, String>) {
+        writeSecrets(secrets)
+        _savedTokenIds.value = tokenIdsFrom(secrets)
+    }
+
+    private fun tokenIdsFrom(secrets: Map<String, String>): Set<String> =
+        secrets.entries
+            .filter { (k, v) -> !k.startsWith("oauth:") && !k.startsWith("field:") && v.isNotBlank() }
+            .mapTo(mutableSetOf()) { it.key }
 
     private fun atomicWrite(target: File, text: () -> String) {
         atomicWriteBytes(target) { text().toByteArray(Charsets.UTF_8) }
@@ -585,9 +670,7 @@ class McpServerStore(
 
     private fun atomicWriteBytes(target: File, bytes: () -> ByteArray) {
         dir.mkdirs()
-        val tmp = File(target.path + ".tmp")
-        tmp.writeBytes(bytes())
-        Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        AtomicFiles.write(target, bytes(), durable = false)
     }
 
     private fun isLocalHost(host: String): Boolean = LocalHosts.isPrivateOrMesh(host)

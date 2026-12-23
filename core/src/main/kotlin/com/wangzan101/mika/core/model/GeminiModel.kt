@@ -36,23 +36,29 @@ class GeminiModel(
     private val http: OkHttpClient,
     /** 每个请求都带的头(见 [ClientHeaders]);Key 的头由适配器自己加。 */
     private val headers: Map<String, String> = emptyMap(),
-    /** 回复最多多少 token(`generationConfig.maxOutputTokens`);null 不限,按服务端默认。 */
-    private val maxOutputTokens: Int? = null,
+    /**
+     * 回复最多多少 token(`generationConfig.maxOutputTokens`);null 按 [OutputLimit.known]:模型资料写明了上限才发,
+     * 没写明的按服务端默认。
+     */
+    maxOutputTokens: Int? = null,
     /** 用户选的思考档位;null 不发,`none` 尽量关掉思考,其余作为 `thinkingConfig.thinkingLevel` 发出。 */
     private val reasoningEffort: String? = null,
     private val keySupplier: (() -> String?)? = null,
-    /** 密钥被上游拒绝(429/401/403)时带上 HTTP 状态码回调;接线处按状态决定冷却(429)还是标耗尽(401/403)。 */
-    private val onKeyRejected: ((key: String, retryAfterMs: Long?, status: Int) -> Unit)? = null,
+    /** 每把密钥的结果交给密钥池记账:被拒(429/401/403)带上 HTTP 状态码,用成功了报一声(见 [KeyLedger])。 */
+    private val keyLedger: KeyLedger? = null,
 ) : StreamingChatModel {
     override val name: String get() = model
-    private val endpoint = baseUrl.trimEnd('/') + "/v1beta/models/$model:generateContent"
-    private val streamEndpoint = baseUrl.trimEnd('/') + "/v1beta/models/$model:streamGenerateContent?alt=sse"
+    // 地址末尾带了 /v1beta 的去掉,免得拼成 /v1beta/v1beta/models/…
+    private val base = baseUrl.trim().trimEnd('/').removeSuffix("/v1beta")
+    private val endpoint = "$base/v1beta/models/$model:generateContent"
+    private val streamEndpoint = "$base/v1beta/models/$model:streamGenerateContent?alt=sse"
     private val json = Json { ignoreUnknownKeys = true }
+    private val maxOutputTokens = maxOutputTokens ?: OutputLimit.known(capabilities)
 
     private fun resolveKey(): String = keySupplier?.invoke()?.takeIf { it.isNotBlank() } ?: apiKey
 
     override suspend fun complete(system: String, messages: List<Message>, tools: List<ToolSpec>): ModelReply {
-        val (status, retryAfter, text) = requestWithKeyRotation(::resolveKey, onKeyRejected) { key ->
+        val (status, retryAfter, text) = requestWithKeyRotation(::resolveKey, keyLedger, ::mapError) { key ->
             HttpSupport.execute(http, request(system, messages, tools, stream = false, key = key.orEmpty()))
         }
         if (status !in 200..299) throw mapError(status, retryAfter, text)
@@ -63,7 +69,7 @@ class GeminiModel(
         system: String, messages: List<Message>, tools: List<ToolSpec>, onText: (String) -> Unit,
     ): ModelReply {
         var stream = GeminiStream(onText, ::parse, ::parseUsage)
-        val (status, retryAfter, text) = requestWithKeyRotation(::resolveKey, onKeyRejected) { key ->
+        val (status, retryAfter, text) = requestWithKeyRotation(::resolveKey, keyLedger, ::mapError) { key ->
             stream = GeminiStream(onText, ::parse, ::parseUsage)
             HttpSupport.stream(http, request(system, messages, tools, stream = true, key = key.orEmpty()), stream::accept)
         }
@@ -103,23 +109,127 @@ class GeminiModel(
             }
         }
         return Request.Builder().url(if (stream) streamEndpoint else endpoint)
-            .withHeaders(headers)
-            .headerOrReject("x-goog-api-key", key)
             .postInference(InferenceProtocol.Gemini, payload)
-            .build()
+            .build().withHeaders(headers, key, "x-goog-api-key")
     }
 
     private fun mapError(status: Int, retryAfter: String?, body: String): ModelError = ModelHttp.geminiError(status, retryAfter, body, model)
 
-    // Gemini 不接受 additionalProperties / $schema / $id 等 OpenAPI 子集之外的键
-    private val rejectedKeys = setOf("additionalProperties", "\$schema", "\$id", "\$defs")
+    // Gemini 不接受 additionalProperties / $schema / $id / allOf 等 OpenAPI 子集之外的键;
+    // title、minLength、maxLength、pattern、default 在它的 Schema 里,原样保留
+    private val rejectedKeys = setOf(
+        "additionalProperties", "\$schema", "\$id", "\$defs", "definitions", "\$ref",
+        "allOf", "not", "const", "examples", "\$comment",
+        "\$vocabulary", "\$anchor", "\$dynamicRef", "\$dynamicAnchor",
+        "dependentSchemas", "dependentRequired", "dependencies",
+        "patternProperties", "propertyNames", "if", "then", "else",
+        "unevaluatedProperties", "unevaluatedItems", "exclusiveMinimum", "exclusiveMaximum",
+        "multipleOf", "contentEncoding", "contentMediaType",
+        "readOnly", "writeOnly", "deprecated",
+    )
 
-    // 只在 schema 位置剔除;properties 是 名称->schema 的映射,名称本身不动
-    private fun sanitize(el: JsonElement): JsonElement = when (el) {
-        is JsonObject -> JsonObject(el.filterKeys { it !in rejectedKeys }.mapValues { (k, v) ->
-            if (k == "properties" && v is JsonObject) JsonObject(v.mapValues { sanitize(it.value) }) else sanitize(v)
-        })
-        is JsonArray -> JsonArray(el.map { sanitize(it) })
+    // 只在 schema 位置剔除并降级 OpenAPI 子集之外的结构;properties 是 名称->schema 的映射,名称本身不动
+    private fun sanitize(el: JsonElement, isRoot: Boolean = false): JsonElement = when (el) {
+        is JsonObject -> {
+            val out = linkedMapOf<String, JsonElement>()
+            val rawType = el["type"]
+            val constVal = el["const"]
+
+            el.forEach { (k, v) ->
+                when {
+                    k in rejectedKeys -> Unit
+                    k == "properties" && v is JsonObject ->
+                        out[k] = JsonObject(v.mapValues { sanitize(it.value, isRoot = false) })
+                    k == "default" -> out[k] = v
+                    k == "enum" && v is JsonArray -> {
+                        val strings = v.filter { it is JsonPrimitive && it.isString }
+                        if (strings.isNotEmpty()) out[k] = JsonArray(strings)
+                    }
+                    k == "type" && v is JsonArray -> {
+                        val types = v.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+                        val nonNull = types.filter { it != "null" && it.isNotBlank() }
+                        out["type"] = JsonPrimitive(nonNull.firstOrNull() ?: "string")
+                        if ("null" in types && "nullable" !in el) out["nullable"] = JsonPrimitive(true)
+                    }
+                    k == "type" && v is JsonPrimitive && v.isString && v.content == "null" -> {
+                        out["type"] = JsonPrimitive("string")
+                        if ("nullable" !in el) out["nullable"] = JsonPrimitive(true)
+                    }
+                    k == "items" && v is JsonArray -> {
+                        val first = v.firstOrNull() as? JsonObject
+                        out["items"] = first?.let { sanitize(it, isRoot = false) }
+                            ?: buildJsonObject { put("type", "string") }
+                    }
+                    // oneOf 在 Gemini 里没有,按 anyOf 发(只是放宽了「恰好一个」)
+                    (k == "anyOf" || k == "oneOf") && v is JsonArray -> {
+                        val nonNull = v.filterNot { branch ->
+                            val obj = branch as? JsonObject ?: return@filterNot false
+                            val t = obj["type"]
+                            (t is JsonPrimitive && t.isString && t.content == "null") ||
+                                (t is JsonArray && t.all { it is JsonPrimitive && it.isString && it.content == "null" })
+                        }
+                        if (nonNull.size < v.size && "nullable" !in el) out["nullable"] = JsonPrimitive(true)
+                        val cleanBranches = nonNull.map { sanitize(it, isRoot = false) }
+                        if (cleanBranches.size == 1 && cleanBranches[0] is JsonObject) {
+                            (cleanBranches[0] as JsonObject).forEach { (bk, bv) -> if (bk !in out) out[bk] = bv }
+                        } else if (cleanBranches.isNotEmpty() && "anyOf" !in out) {
+                            out["anyOf"] = JsonArray(cleanBranches)
+                        }
+                    }
+                    else -> out[k] = sanitize(v, isRoot = false)
+                }
+            }
+
+            if (constVal != null && constVal !is kotlinx.serialization.json.JsonNull) {
+                if (constVal is JsonPrimitive && constVal.isString && "enum" !in out) {
+                    out["enum"] = JsonArray(listOf(constVal))
+                }
+                if ("type" !in out && constVal is JsonPrimitive) {
+                    val inferred = when {
+                        constVal.isString -> "string"
+                        constVal.content == "true" || constVal.content == "false" -> "boolean"
+                        constVal.content.toLongOrNull() != null -> "integer"
+                        constVal.content.toDoubleOrNull() != null -> "number"
+                        else -> null
+                    }
+                    if (inferred != null) out["type"] = JsonPrimitive(inferred)
+                }
+            }
+
+            if (rawType !is JsonArray && "type" !in out && "items" in out) {
+                out["type"] = JsonPrimitive("array")
+            }
+
+            val effType = (out["type"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            if (effType == "array" && out["items"] !is JsonObject) {
+                out["items"] = buildJsonObject { put("type", "string") }
+            }
+
+            if (effType != null && effType != "object") {
+                out.remove("properties")
+                out.remove("required")
+            } else if (!isRoot && effType == "object") {
+                // 没写 properties 的 object 是「任意键值」(内置 do_steps 的 args、read_script 的 args 都是),照原样发;
+                // 降成 string 会让模型传字符串、工具按「必须是对象」拒掉
+                val propsObj = (out["properties"] as? JsonObject)?.takeIf { it.isNotEmpty() }
+                if (propsObj == null) {
+                    out.remove("properties")
+                    out.remove("required")
+                } else if (out["required"] is JsonArray) {
+                    val keptReq = (out["required"] as JsonArray).filter {
+                        it is JsonPrimitive && it.isString && it.content in propsObj
+                    }
+                    if (keptReq.isEmpty()) out.remove("required") else out["required"] = JsonArray(keptReq)
+                }
+            }
+
+            // 只有原本写了东西、却被剥得一个键不剩的节点(比如只有 $ref)兜底成 string;没写 type 的节点原样发
+            if (!isRoot && out.isEmpty() && el.isNotEmpty()) {
+                out["type"] = JsonPrimitive("string")
+            }
+            JsonObject(out)
+        }
+        is JsonArray -> JsonArray(el.map { sanitize(it, isRoot = false) })
         else -> el
     }
 
@@ -130,7 +240,7 @@ class GeminiModel(
             throw IllegalArgumentException("工具 ${t.name} 的参数 schema 不是合法 JSON", e)
         }
         // 无参数工具:Gemini 拒绝没有 properties 的 object schema,省略 parameters
-        val clean = sanitize(schema)
+        val clean = sanitize(schema, isRoot = true)
         val hasProps = (clean as? JsonObject)?.get("properties")?.let { it is JsonObject && it.isNotEmpty() } == true
         if (hasProps) put("parameters", clean)
     }
@@ -193,7 +303,7 @@ class GeminiModel(
                 (p.opaque ?: SKIP_SIGNATURE.takeIf { first })?.let { put("thoughtSignature", it) }
                 putJsonObject("functionCall") {
                     put("name", p.name)
-                    put("args", try { json.parseToJsonElement(p.argsJson).jsonObject } catch (e: Exception) { JsonObject(emptyMap()) })
+                    put("args", ToolArgs.obj(p.argsJson))
                 }
             }
             else -> null
@@ -202,8 +312,7 @@ class GeminiModel(
     private fun parse(text: String): ModelReply {
         try {
             val root = json.parseToJsonElement(text).jsonObject
-            val blockReason = ((root["promptFeedback"] as? JsonObject)?.get("blockReason") as? JsonPrimitive)?.contentOrNull
-            if (blockReason != null) throw ModelError.ContentRefused()
+            Refusal.check(Refusal.geminiBlocked(root))
             val cand = root["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
                 ?: throw ModelError.BadResponse("缺少 candidates")
             val parts = mutableListOf<Part>()
@@ -226,12 +335,11 @@ class GeminiModel(
                     else -> parts += Part.Text(t)
                 }
             }
-            val usable = parts.any { it !is Part.Thinking }
-            val stop = when (val fr = (cand["finishReason"] as? JsonPrimitive)?.contentOrNull) {
+            val fr = (cand["finishReason"] as? JsonPrimitive)?.contentOrNull
+            Refusal.check(fr in Refusal.GEMINI_FINISHES)
+            val stop = when (fr) {
                 null, "STOP" -> if (calls > 0) StopReason.ToolUse else StopReason.EndTurn
                 "MAX_TOKENS" -> StopReason.MaxTokens
-                "SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII" ->
-                    if (usable) StopReason.Other else throw ModelError.ContentRefused()
                 else -> if (calls > 0 && fr.isNotEmpty()) StopReason.ToolUse else StopReason.Other
             }
             return ModelReply(parts, stop, parseUsage(root["usageMetadata"]))
@@ -267,7 +375,9 @@ private class GeminiStream(
 
     fun accept(data: String): Boolean {
         val root = try { json.parseToJsonElement(data).jsonObject }
-        catch (e: Exception) { throw ModelError.BadResponse("流式响应不是合法 JSON", e) }
+        catch (e: Exception) { throw ModelError.BadResponse("流式响应不是合法 JSON", e, inStream = true) }
+        // 提示词被拦的那一帧只有 promptFeedback、没有候选:不能当成没收尾的流去重试
+        Refusal.check(Refusal.geminiBlocked(root))
         var usageInEvent = false
         usageOf(root["usageMetadata"])?.let { usage = it; usageInEvent = true }
         val candidate = (root["candidates"] as? JsonArray)?.firstOrNull() as? JsonObject
@@ -276,7 +386,8 @@ private class GeminiStream(
             return finishReason != null && usageInEvent
         }
         (candidate["finishReason"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotEmpty)?.let { finishReason = it }
-        val reply = parseChunk(data)
+        // 一帧里的内容缺东少西(如函数调用没有名称)和坏帧一样,是这一次流的问题
+        val reply = try { parseChunk(data) } catch (e: ModelError.BadResponse) { throw e.inStream() }
         var chunkCalls = 0
         reply.parts.forEach { part ->
             when (part) {
@@ -296,6 +407,7 @@ private class GeminiStream(
     fun finish(): ModelReply {
         // Gemini 的流没有单独的结束标记,带 finishReason 的那一帧就是收尾;没等到它是连接中途被断开
         if (finishReason == null) throw ModelError.StreamCut()
+        Refusal.check(finishReason in Refusal.GEMINI_FINISHES)
         val parts = buildList<Part> {
             if (thinking.isNotEmpty()) add(Part.Thinking(thinking.toString()))
             if (visible.isNotEmpty()) add(Part.Text(visible.toString()))
