@@ -64,6 +64,7 @@ class ToolLabels(tools: () -> ToolIndex = ::knownTools, legacy: () -> LegacyName
             Verb.PhoneExtract to R.string.tool_extract,
             Verb.PhoneDialog to R.string.tool_check_dialog,
             Verb.PhoneGesture to R.string.tool_gesture,
+            Verb.PhoneGame to R.string.tool_phone_game,
             Verb.PhoneCommand to R.string.tool_shell,
             Verb.RootCommand to R.string.tool_root,
             Verb.Skydive to R.string.tool_skydive,

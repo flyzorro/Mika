@@ -15,6 +15,7 @@
     <string name="tool_extract">كۆرۈنمە يۈز سانلىق مەلۇماتىنى ئېلىش</string>
     <string name="tool_check_dialog">سەكرىمە كۆزنەكنى تەكشۈرۈش</string>
     <string name="tool_gesture">كۆپ نۇقتىلىق قول ئىشارىتى</string>
+    <string name="tool_phone_game">قارت ئويۇنى</string>
     <string name="tool_shell">سىستېما بۇيرۇقى</string>
     <string name="tool_root">root بۇيرۇقى</string>
     <string name="tool_find_element">كۆرۈنمە يۈز كونتروللىرىنى ئىزدەش</string>

@@ -15,6 +15,7 @@
     <string name="tool_extract">استخراج بيانات الشاشة</string>
     <string name="tool_check_dialog">التحقق من مربعات الحوار</string>
     <string name="tool_gesture">إيماءة متعددة اللمس</string>
+    <string name="tool_phone_game">لعبة ورق</string>
     <string name="tool_shell">أمر النظام</string>
     <string name="tool_root">أمر Root</string>
     <string name="tool_find_element">العثور على عنصر على الشاشة</string>

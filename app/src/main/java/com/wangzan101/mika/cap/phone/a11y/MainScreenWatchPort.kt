@@ -7,9 +7,9 @@ import android.graphics.Rect
 import android.os.PowerManager
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import android.util.Log
 import android.view.Display
 import android.view.accessibility.AccessibilityWindowInfo
+import com.wangzan101.mika.diag.MikaLog
 import com.wangzan101.mika.BuildConfig
 import com.wangzan101.mika.cap.phone.shell.HelperHub
 import com.wangzan101.mika.cap.phone.shell.ScreencapRaw
@@ -54,7 +54,7 @@ class MainScreenWatchPort(
         return try {
             // 胶囊此刻在不在屏幕上,只用来留一条日志:看屏照样继续,提示等胶囊显示出来再闪(任务侧按 flash 的返回值重试)。
             val docked = withContext(Dispatchers.Main.immediate) { capsule()?.beginWatchDock() ?: false }
-            if (!docked) Log.w(TAG, "watch started while the capsule is not shown; hints retry until it is")
+            if (!docked) MikaLog.w(TAG, "watch started while the capsule is not shown; hints retry until it is")
             true
         } catch (e: Throwable) {
             // 还没真正开起来就被取消:别把「正在看屏」占着。

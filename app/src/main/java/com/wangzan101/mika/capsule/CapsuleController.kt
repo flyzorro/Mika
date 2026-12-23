@@ -5,7 +5,6 @@ import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import androidx.compose.runtime.getValue
@@ -15,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.runtime.snapshotFlow
 import android.graphics.Rect
+import com.wangzan101.mika.diag.MikaLog
 import com.wangzan101.mika.record.RunRecordStore
 import com.wangzan101.mika.cap.web.KeptPage
 import com.wangzan101.mika.core.cap.web.KeptPageClose
@@ -601,7 +601,7 @@ class CapsuleController(
     override fun flashHint(text: String, ms: Long): Boolean {
         if (view == null || expanded) {
             // 看屏提示闪不出来时留一条:真机上一眼看出是胶囊没显示还是卡片开着,否则这个返回值没人看得见。
-            Log.w(TAG, "watch hint dropped: capsule hidden=${view == null}, cardOpen=$expanded")
+            MikaLog.w(TAG, "watch hint dropped: capsule hidden=${view == null}, cardOpen=$expanded")
             return false
         }
         showNote(text, CapsuleKind.Running, opensMika = false, ms)

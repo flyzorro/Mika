@@ -15,6 +15,7 @@
     <string name="tool_extract">Körünme yüz sanliq melumatini ëlish</string>
     <string name="tool_check_dialog">Sekrime köznekni tekshürüsh</string>
     <string name="tool_gesture">Köp nuqtiliq qol ishariti</string>
+    <string name="tool_phone_game">Qart oyuni</string>
     <string name="tool_shell">Sistëma buyruqi</string>
     <string name="tool_root">root buyruqi</string>
     <string name="tool_find_element">Körünme yüz kontrollirini izdesh</string>

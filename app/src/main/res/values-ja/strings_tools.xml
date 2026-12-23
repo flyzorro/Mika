@@ -15,6 +15,7 @@
     <string name="tool_extract">画面のデータを抽出</string>
     <string name="tool_check_dialog">ダイアログを確認</string>
     <string name="tool_gesture">マルチタッチ操作</string>
+    <string name="tool_phone_game">カードゲーム</string>
     <string name="tool_shell">システムコマンド</string>
     <string name="tool_root">root コマンド</string>
     <string name="tool_find_element">画面上で探す</string>

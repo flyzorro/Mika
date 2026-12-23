@@ -15,6 +15,7 @@
     <string name="tool_extract">استخراج داده‌های صفحه</string>
     <string name="tool_check_dialog">بررسی پنجره‌های گفتگو</string>
     <string name="tool_gesture">حرکت چندلمسی</string>
+    <string name="tool_phone_game">بازی ورق</string>
     <string name="tool_shell">دستور سیستم</string>
     <string name="tool_root">دستور روت</string>
     <string name="tool_find_element">جست‌وجو در صفحه</string>

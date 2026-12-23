@@ -15,6 +15,7 @@
     <string name="tool_extract">Trích xuất dữ liệu màn hình</string>
     <string name="tool_check_dialog">Kiểm tra hộp thoại</string>
     <string name="tool_gesture">Cử chỉ đa chạm</string>
+    <string name="tool_phone_game">Trò chơi bài</string>
     <string name="tool_shell">Lệnh hệ thống</string>
     <string name="tool_root">Lệnh root</string>
     <string name="tool_find_element">Tìm trên màn hình</string>

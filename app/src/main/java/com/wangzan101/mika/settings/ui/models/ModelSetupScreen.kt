@@ -500,8 +500,8 @@ fun ModelSetupScreen(
     }
 }
 
-/** 本地模型的两个预设。 */
-private val LOCAL_PRESETS = listOf("Ollama", "LM Studio")
+/** 本地模型的预设。 */
+private val LOCAL_PRESETS = listOf("Ollama", "LM Studio", "Magpie")
 
 /**
  * 模型页内部的子页:标识用稳定值(服务商 id、用途、槽位),数据变了不重演换页动画;
