@@ -59,6 +59,8 @@ internal object JjDdzScreen {
     const val AGAIN_TAP_Y = 960
     private const val AGAIN_X0 = 0.45
     private const val AGAIN_X1 = 0.68
+    /** 按钮中心在这右边的是整轮的终局页。 */
+    private const val FINAL_X0 = 0.55
     private const val MIN_AGAIN = 200
     /** 按钮上沿的高光把绿色切出 15 像素左右的缺口。 */
     private const val AGAIN_GAP = 24
@@ -278,6 +280,10 @@ internal object JjDdzScreen {
         } ?: return null
         return JjButton(hit.first, hit.last, JjColor.Green)
     }
+
+    /** 整轮的终局页:那里的「再来一局」会重新报名,可能扣金币。 */
+    fun finalPage(view: JjView, width: Int) =
+        view.phase == DdzPhase.Result && view.buttons[0].x > FINAL_X0 * width
 
     /** 两种「再来一局」的绿:牌桌上的约 (72,180,100),终局页的偏青约 (55,180,150)。 */
     private fun teal(argb: Int): Boolean {

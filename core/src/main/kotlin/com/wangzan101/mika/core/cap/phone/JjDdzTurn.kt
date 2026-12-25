@@ -361,8 +361,17 @@ internal object JjDdzTurn {
                         return result(s)
                     }
                 }
-                // 终局页:还没打够就点「再来一局」(白名单里唯一会点的结算按钮)
-                if (view.phase == DdzPhase.Result && PhoneDdzTurn.clock() - s.againAt > AGAIN_GAP_MS) {
+                // 整轮打完:再点「再来一局」是重新报名,会扣金币(2026-12-25 真机),停下交还,由用户决定
+                if (s.tracker == null && JjDdzScreen.finalPage(view, frame.width)) {
+                    s.finishLog("hand_gap")
+                    trace(s, "final_page hands=${s.handsPlayed}")
+                    s.state = DdzSessionState.Result
+                    return result(s)
+                }
+                // 牌桌上打完一手:还没打够就点「再来一局」(白名单里唯一会点的结算按钮)
+                if (view.phase == DdzPhase.Result && !JjDdzScreen.finalPage(view, frame.width) &&
+                    PhoneDdzTurn.clock() - s.againAt > AGAIN_GAP_MS
+                ) {
                     think()
                     tap(ctx, s, view.buttons[0].x, JjDdzScreen.AGAIN_TAP_Y)
                     s.againAt = PhoneDdzTurn.clock()

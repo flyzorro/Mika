@@ -456,13 +456,32 @@ class JjDdzTurnTest {
         assertEquals(null, result.text("douzeroOff"))
     }
 
-    @Test fun tapsPlayAgainOnTheFinalPage() = runTest {
+    @Test fun tapsPlayAgainOnTheTableButNotOnTheFinalPage() = runTest {
         now = 60_000
+        val two = """{"action":"start","mode":"human","advisor":"http://mac:3426","auto":true,"hands":2}"""
         replies(emptyList(), emptyList())
-        val game = Game(JjDdzScreen.PACKAGE, frame("final_page"))
-        run(game, """{"action":"start","mode":"human","advisor":"http://mac:3426","auto":true,"hands":2}""")
-        val again = JjDdzScreen.read(game.frame).buttons.single()
-        assertEquals(listOf(again.x to JjDdzScreen.AGAIN_TAP_Y), game.taps)
+        val table = Game(JjDdzScreen.PACKAGE, frame("table_again"))
+        run(table, two)
+        val again = JjDdzScreen.read(table.frame).buttons.single()
+        assertEquals(listOf(again.x to JjDdzScreen.AGAIN_TAP_Y), table.taps)
+
+        // 真机 2026-12-25 19:56:淘汰后点了终局页的「再来一局」,没有用户同意就重新报了名
+        replies(emptyList(), emptyList())
+        val final = Game(JjDdzScreen.PACKAGE, frame("final_page"))
+        assertEquals("result", run(final, two).text("state"))
+        assertTrue(final.taps.isEmpty())
+    }
+
+    @Test fun recordsTheLastHandBeforeStoppingOnTheFinalPage() = runTest {
+        val dir = temp.newFolder("jjdump")
+        val game = Game(JjDdzScreen.PACKAGE, frame("beach_scenery"), dir)
+        var reads = 0
+        JjDdzTurn.detect = { _, _ -> if (++reads == 1) hand(seventeen).also { game.frame = frame("final_page") } else emptyList() }
+        val result = run(game, """{"action":"start","mode":"human","advisor":"http://mac:3426","auto":true,"hands":30}""")
+        assertEquals("result", result.text("state"))
+        assertEquals("1", result.text("handsPlayed"))
+        assertTrue(game.taps.isEmpty())
+        assertEquals("settlement", Json.decodeFromString<JjHandResult>(awaitHandLine(dir)).end)
     }
 
     @Test fun staysInJjUntilThirtyHandsEnd() = runTest {
