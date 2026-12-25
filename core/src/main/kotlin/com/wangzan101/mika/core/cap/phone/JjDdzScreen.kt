@@ -82,6 +82,8 @@ internal object JjDdzScreen {
     private val countLayouts = listOf(
         CountBadge(307, 464, 1, 181) to CountBadge(2132, 464, -1, 181),
         CountBadge(326, 474, 1, 148) to CountBadge(2151, 474, -1, 165),
+        // 夜景牌桌整体变暗:数字绿 130–155,底板不到 110(2026-12-25 真机)
+        CountBadge(290, 464, 1, 118) to CountBadge(2133, 464, -1, 118),
     )
 
     val ROWS = (listOf(TOP_ROW, BOTTOM_ROW) + CLOCK_ROWS + AGAIN_ROWS + listOf(903, 980) + LORD_ROWS +
@@ -160,7 +162,7 @@ internal object JjDdzScreen {
         } >= 3
     }
 
-    /** 海景、船舷两种牌桌的剩牌立牌位置不同。两个数字都读清才用，单帧遮挡不能作补牌证据。 */
+    /** 海景、船舷、夜景三种牌桌的剩牌立牌位置或亮度不同。两个数字都读清才用，单帧遮挡不能作补牌证据。 */
     fun counts(frame: RawFrame, includeZero: Boolean = true): Map<DdzSide, Int>? {
         if (frame.height != FRAME_HEIGHT || frame.width < frame.height) return null
         fun badge(badge: CountBadge): Int? {
