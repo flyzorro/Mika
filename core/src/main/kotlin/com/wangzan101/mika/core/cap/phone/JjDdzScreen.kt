@@ -59,6 +59,8 @@ internal object JjDdzScreen {
     const val AGAIN_TAP_Y = 960
     private const val AGAIN_X0 = 0.45
     private const val AGAIN_X1 = 0.68
+    /** 按钮中心在这右边的是整轮的终局页。 */
+    private const val FINAL_X0 = 0.55
     private const val MIN_AGAIN = 200
     /** 按钮上沿的高光把绿色切出 15 像素左右的缺口。 */
     private const val AGAIN_GAP = 24
@@ -80,6 +82,10 @@ internal object JjDdzScreen {
     private val countLayouts = listOf(
         CountBadge(307, 464, 1, 181) to CountBadge(2132, 464, -1, 181),
         CountBadge(326, 474, 1, 148) to CountBadge(2151, 474, -1, 165),
+        // 夜景牌桌整体变暗:数字绿 130–155,底板不到 110(2026-12-25 真机)
+        CountBadge(290, 464, 1, 118) to CountBadge(2133, 464, -1, 118),
+        // 傍晚甲板:同样偏暗,两块牌子高低不一(2026-12-25 真机)
+        CountBadge(313, 474, 1, 118) to CountBadge(2163, 468, -1, 118),
     )
 
     val ROWS = (listOf(TOP_ROW, BOTTOM_ROW) + CLOCK_ROWS + AGAIN_ROWS + listOf(903, 980) + LORD_ROWS +
@@ -158,7 +164,7 @@ internal object JjDdzScreen {
         } >= 3
     }
 
-    /** 海景、船舷两种牌桌的剩牌立牌位置不同。两个数字都读清才用，单帧遮挡不能作补牌证据。 */
+    /** 海景、船舷、夜景、傍晚甲板四种牌桌的剩牌立牌位置或亮度不同。两个数字都读清才用，单帧遮挡不能作补牌证据。 */
     fun counts(frame: RawFrame, includeZero: Boolean = true): Map<DdzSide, Int>? {
         if (frame.height != FRAME_HEIGHT || frame.width < frame.height) return null
         fun badge(badge: CountBadge): Int? {
@@ -278,6 +284,10 @@ internal object JjDdzScreen {
         } ?: return null
         return JjButton(hit.first, hit.last, JjColor.Green)
     }
+
+    /** 整轮的终局页:那里的「再来一局」会重新报名,可能扣金币。 */
+    fun finalPage(view: JjView, width: Int) =
+        view.phase == DdzPhase.Result && view.buttons[0].x > FINAL_X0 * width
 
     /** 两种「再来一局」的绿:牌桌上的约 (72,180,100),终局页的偏青约 (55,180,150)。 */
     private fun teal(argb: Int): Boolean {

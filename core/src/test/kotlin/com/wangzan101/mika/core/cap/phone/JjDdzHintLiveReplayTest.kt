@@ -152,6 +152,45 @@ class JjDdzHintLiveReplayTest {
         assertEquals(listOf("不叫", "出 6"), flashes)
     }
 
+    /** 真机 2026-12-25 自动出牌实录:左家出大王,游戏替我过牌,右家不出,左家再领出。
+     *  编号重复的帧当时没存图:牌取服务器日志,像素沿用画面相同的前一帧。 */
+    private fun autoPassedBigJoker(name: String, landlord: DdzSeat, before: List<List<String>>, after: List<List<String>>) {
+        val s = JjDdzTurn.Session("http://mac:3426", 1)
+        val tracker = DdzTracker(DdzSettlingPolicy.HUMAN).also { it.restore(landlord, emptyList(), before, DdzSeat.Right) }
+        s.tracker = tracker
+        replay(name).forEach { sample ->
+            val table = JjCards.table(sample.cards, sample.frame.width)
+            JjDdzTurn.observeFrame(s, table, JjDdzScreen.read(sample.frame), 0, JjDdzScreen.counts(sample.frame, includeZero = false))
+        }
+        assertEquals("trace=${tracker.trace}", null, tracker.broken)
+        assertEquals("trace=${tracker.trace}", before + after, tracker.history)
+        assertTrue("trace=${tracker.trace}", tracker.ready())
+    }
+
+    @Test fun nightTableCountsAreReadInEveryFrame() {
+        fun counts(name: String) = replay(name).associate { it.number to JjDdzScreen.counts(it.frame) }
+        fun both(left: Int, right: Int) = mapOf(DdzSide.Left to left, DdzSide.Right to right)
+        assertEquals((6..20).associateWith { if (it < 10) both(6, 15) else if (it < 13) both(5, 15) else both(4, 15) }, counts("auto-pass-bj-nine"))
+        assertEquals((2..20).associateWith { if (it < 4) both(4, 3) else if (it < 7) both(4, 2) else if (it < 15) both(3, 2) else both(1, 2) },
+            counts("auto-pass-bj-fives"))
+    }
+
+    @Test fun bigJokerOverMyTwoIsRecordedWhenTheGamePassesForMe() = autoPassedBigJoker(
+        "auto-pass-bj-nine", DdzSeat.Left,
+        """9876543 789XJQK - - 7 Q A 2 - - 5 A 2 - - KKK3 - - 7 2""".moves(),
+        """- B - - 9""".moves(),
+    )
+
+    @Test fun bigJokerOverTheLandlordsTwoIsRecordedWhenTheGamePassesForMe() = autoPassedBigJoker(
+        "auto-pass-bj-fives", DdzSeat.Right,
+        """76543 AKQJX - - 3334 - QQQ5 - - 66 99 - AA - - 88 XX 22 - - 9 2 - S - - 777 - - K - - J - - X J - A""".moves(),
+        """2 B - - 55""".moves(),
+    )
+
+    private fun String.moves() = split(' ').map { move ->
+        move.filter { it != '-' }.map { when (it) { 'X' -> "10"; 'S' -> "SJ"; 'B' -> "BJ"; else -> it.toString() } }
+    }
+
     @Test fun bigJokerIsRecordedAfterSingleFrameOfMyButtons() = runTest {
         // 第 11 手：我出大王时左家的不出还在读稳，接着两家不出，我再领出。
         val (flashes, requests) = watch(recorded("fast-bj-play"))
