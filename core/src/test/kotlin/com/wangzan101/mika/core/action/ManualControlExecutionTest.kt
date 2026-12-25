@@ -94,6 +94,7 @@ class ManualControlExecutionTest {
         val tools = toolDispatcher(FakeScreen())
         assertTrue(tools.boundedInside("do_each"))
         assertTrue(tools.boundedInside("phone_run"))
+        assertTrue(tools.boundedInside("phone_ddz_turn"))
         assertTrue(!tools.boundedInside("phone_tap"))
         assertTrue(com.wangzan101.mika.core.general.SpawnAgent.boundedInside)
     }

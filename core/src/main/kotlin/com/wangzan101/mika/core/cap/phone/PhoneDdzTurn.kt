@@ -477,6 +477,8 @@ internal object PhoneDdzTurn : PhoneTool {
 
     override val verb = Verb.PhoneGame
     override val risk = Risk.Write
+    // 一次调用打完整场;外层 11 分钟总时限会在一手中间掐断,记牌也丢了(2026-12-25 真机)。没有手牌、连不上电脑时自己会停
+    override val boundedInside = true
     override val def = ToolDef("phone_ddz_turn", Prompts.tool("phone_ddz_turn"), mapOf(
         "action" to buildJsonObject {
             put("type", "string")

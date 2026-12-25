@@ -232,6 +232,27 @@ class JjDdzTurnTest {
         assertTrue(!row.history_complete)
     }
 
+    /** 真机 2026-12-25 第三场第 5 局:游戏替我出了大王和最后一张 5,傍晚牌桌的立牌没读出来,赢了却记成未知。 */
+    @Test fun lastCardPlayedByTheGameWinsOnTheDuskTable() = runTest {
+        val dusk = frame("dusk_last_card")
+        assertEquals(mapOf(DdzSide.Left to 1, DdzSide.Right to 10), JjDdzScreen.counts(dusk))
+        val dir = temp.newFolder("jjdump")
+        val game = Game(JjDdzScreen.PACKAGE, frame("left_turn"), dir)
+        var reads = 0
+        JjDdzTurn.detect = { _, _ ->
+            when (++reads) {
+                1 -> hand(seventeen)
+                2, 3 -> hand(listOf("5"))
+                in 4..6 -> { game.frame = dusk; listOf(card("5", 1150.0, 507.0)) }
+                else -> emptyList()
+            }
+        }
+        assertEquals("result", run(game, start).text("state"))
+        val row = Json.decodeFromString<JjHandResult>(awaitHandLine(dir))
+        assertEquals(true, row.win)
+        assertEquals("me", row.winner)
+    }
+
     @Test fun nextHandBidsWhileLastHandOcrIsPending() = runTest {
         val dir = temp.newFolder("jjdump")
         val entered = CompletableDeferred<Unit>()
