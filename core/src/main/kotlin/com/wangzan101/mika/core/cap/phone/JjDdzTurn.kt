@@ -33,7 +33,7 @@ import kotlin.random.Random
  * 轮到自己就问 DouZero。和经典版([PhoneDdzTurn])共用记牌、问 DouZero、叫分建议,别的流程各写各的:
  * 经典版每 150ms 在手机上同步读牌,这里一轮要等电脑回话。
  *
- * 认不出的画面一下都不点;连不上电脑、切走了 App、很久没有手牌(终局页、没见过的弹窗)都停下交还模型。
+ * 认不出的画面一下都不点;连不上电脑、切走了 App、很久没有手牌(没见过的弹窗)、到了终局页都停下交还模型。
  */
 internal object JjDdzTurn {
     private val STATE = CapabilityKey<Session>("jj_ddz_turn")
@@ -43,7 +43,7 @@ internal object JjDdzTurn {
     /** 连着这么多轮没有手牌,上一手就打完了;再看到手牌是新的一手。 */
     private const val NEW_HAND_GAP = 6
         /**
-     * 没有手牌这么久:多半是终局页或没见过的弹窗,停下交还模型。锦标赛轮与轮之间的「比赛进度」画面
+     * 没有手牌这么久:多半是没见过的弹窗,停下交还模型。锦标赛轮与轮之间的「比赛进度」画面
      * 要等别桌打完,真机 11:32 超过 90 秒,工具停了、模型又没认出来,这一轮差点没人打;放宽到 5 分钟。
      */
     private const val IDLE_MS = 300_000L
@@ -361,21 +361,22 @@ internal object JjDdzTurn {
                         return result(s)
                     }
                 }
-                // 整轮打完:再点「再来一局」是重新报名,会扣金币(2026-12-25 真机),停下交还,由用户决定
-                if (s.tracker == null && JjDdzScreen.finalPage(view, frame.width)) {
-                    s.finishLog("hand_gap")
-                    trace(s, "final_page hands=${s.handsPlayed}")
-                    s.state = DdzSessionState.Result
-                    return result(s)
-                }
-                // 牌桌上打完一手:还没打够就点「再来一局」(白名单里唯一会点的结算按钮)
-                if (view.phase == DdzPhase.Result && !JjDdzScreen.finalPage(view, frame.width) &&
-                    PhoneDdzTurn.clock() - s.againAt > AGAIN_GAP_MS
-                ) {
-                    think()
-                    tap(ctx, s, view.buttons[0].x, JjDdzScreen.AGAIN_TAP_Y)
-                    s.againAt = PhoneDdzTurn.clock()
-                    s.lastHandAt = s.againAt
+                if (view.phase == DdzPhase.Result) {
+                    if (JjDdzScreen.finalPage(view, frame.width)) {
+                        // 整轮打完:再点「再来一局」是重新报名,会扣金币(2026-12-25 真机),停下交还,由用户决定
+                        if (s.tracker == null) {
+                            s.finishLog("hand_gap")
+                            trace(s, "final_page hands=${s.handsPlayed}")
+                            s.state = DdzSessionState.Result
+                            return result(s)
+                        }
+                    } else if (PhoneDdzTurn.clock() - s.againAt > AGAIN_GAP_MS) {
+                        // 牌桌上打完一手:还没打够就点「再来一局」(白名单里唯一会点的结算按钮)
+                        think()
+                        tap(ctx, s, view.buttons[0].x, JjDdzScreen.AGAIN_TAP_Y)
+                        s.againAt = PhoneDdzTurn.clock()
+                        s.lastHandAt = s.againAt
+                    }
                 }
                 if (PhoneDdzTurn.clock() - s.lastHandAt > IDLE_MS) {
                     if (s.closed != null) s.finishLog("hand_gap")
