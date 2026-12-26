@@ -27,6 +27,11 @@ class JjHandLogTest {
         assertTrue(ending.observe(score, other, null, 4_600, true, shot))
         assertSame(shot, ending.candidates().first())
         assertFalse(ending.observe(score, other, null, 5_200, true, byteArrayOf(3)))
+
+        // 暂停很久再继续时,画面上是后面一手的积分,不能算给这一手
+        val paused = JjEndFrames()
+        assertTrue(paused.observe(effect, other, null, 0, true, byteArrayOf(1)))
+        assertFalse(paused.observe(score, other, null, 10_001, true, shot))
     }
 
     @Test fun archivedSeaPayoutOverridesTrackerAndReadsDecimalMultiplier() {
