@@ -142,6 +142,8 @@ internal object JjDdzTurn {
         var countedPlay: CountedPlay? = null
         var recoveredLeader: DdzSeat? = null
         var previousPlayBoxes = emptyMap<DdzSide, List<JjCard>>()
+        /** 上一帧某家只露出一个牌角时的点数，不论把握高低。 */
+        var previousCorners = emptyMap<DdzSide, String?>()
         var previousRawTurn: DdzSeat? = null
         var state = DdzSessionState.Idle
         var reason: String? = null
@@ -496,6 +498,7 @@ internal object JjDdzTurn {
         rocketGap = null
         countedPlay = null
         previousPlayBoxes = emptyMap()
+        previousCorners = emptyMap()
         previousRawTurn = null
     }
 
@@ -559,6 +562,7 @@ internal object JjDdzTurn {
         recoverHiddenRocket(s, tracker, table, view.phase, clockTurn, counts, ::repeated)
         recoverCountedTrick(s, tracker, table, view, clockTurn == previousTurn && clockTurn != null, counts, ::repeated)
         s.previousPlayBoxes = playBoxes
+        s.previousCorners = DdzSide.entries.associateWith { side -> table.opponentBoxes(side).singleOrNull()?.rank }
         recoverOpponentTrick(s, tracker, table, clockTurn, counts)
         val bottom = votedBottom(s, tracker, table, view)
         val before = tracker.history.size
@@ -683,9 +687,8 @@ internal object JjDdzTurn {
         val play = saved ?: run {
             if (shown == null || counts == null || shown == tracker.lastOpponentPlay(seat) ||
                 !tracker.countsMatchPlay(seat, shown.size, counts) || !tracker.jjOpponentPlayIsLegal(seat, shown)) return
-            // 对子特效先露一个牌角，下一帧才露全。两帧点数相同，且两个立牌已核对。
-            val corner = s.previousPlayBoxes[side]?.singleOrNull()
-            val pair = shown.size == 2 && shown[0] == shown[1] && corner?.rank == shown[0] && corner.score >= JjCards.SURE
+            // 对子特效先露一个牌角(可能很糊)，下一帧才露全。两帧点数相同，本帧两张都看清，且两个立牌已核对。
+            val pair = shown.size == 2 && shown[0] == shown[1] && s.previousCorners[side] == shown[0]
             if (!repeated(side, shown) && !pair && !(shown.size == 1 && tracker.onlyPossibleSingle(shown.single(), hand))) return
             CountedPlay(seat, tracker.history.size, shown, hand)
         }
@@ -698,7 +701,9 @@ internal object JjDdzTurn {
             return
         }
         if (shown != null && shown != play.cards) {
-            if (!play.sawPasses || table.mine !in listOf(DdzSeen.Empty, DdzSeen.Pass) ||
+            // 我要不起时,「不出」可能还没亮出来,新的一轮就领出了
+            val passed = play.sawPasses || play.sawOtherPass && s.mustPass(table, play.cards)
+            if (!passed || table.mine !in listOf(DdzSeen.Empty, DdzSeen.Pass) ||
                 otherSeen !in listOf(DdzSeen.Empty, DdzSeen.Pass)) return
             if (counts != null && view.turn != null && view.turn != seat && repeated(side, shown) &&
                 tracker.recordTrickAndNewLead(seat, play.cards, counts, shown, hand)) {
