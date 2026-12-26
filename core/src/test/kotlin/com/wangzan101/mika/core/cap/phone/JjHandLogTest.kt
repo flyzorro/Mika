@@ -10,6 +10,30 @@ class JjHandLogTest {
     private val hand = JjHandLog(1)
     private fun line(text: String, vararg bounds: Int) = VisibleTextLine(text, bounds.toList())
 
+    private fun frame(name: String): RawFrame {
+        val image = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/$name.jpg")!!)
+        return RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
+    }
+
+    @Test fun scoreShownAfterALongRocketEffectIsStillSampled() {
+        // 12-26 21:20:57 真机:王炸特效占满 3 秒窗口,积分在第 4 秒才亮出来
+        val ending = JjEndFrames()
+        val other = JjView(DdzPhase.Other, emptyList(), null)
+        val effect = frame("beach_scenery")
+        val score = frame("table_again")
+        val shot = byteArrayOf(9)
+        assertTrue(ending.observe(effect, other, null, 0, true, byteArrayOf(1)))
+        assertFalse(ending.observe(effect, other, null, 4_000, true, byteArrayOf(2)))
+        assertTrue(ending.observe(score, other, null, 4_600, true, shot))
+        assertSame(shot, ending.candidates().first())
+        assertFalse(ending.observe(score, other, null, 5_200, true, byteArrayOf(3)))
+
+        // 暂停很久再继续时,画面上是后面一手的积分,不能算给这一手
+        val paused = JjEndFrames()
+        assertTrue(paused.observe(effect, other, null, 0, true, byteArrayOf(1)))
+        assertFalse(paused.observe(score, other, null, 10_001, true, shot))
+    }
+
     @Test fun archivedSeaPayoutOverridesTrackerAndReadsDecimalMultiplier() {
         // jj-ddz-rec1/f0097.png. Exclude rank, the other seats and the unsigned balance.
         val payout = listOf(line("-450", 302, 588, 416, 672), line("+900", 621, 225, 734, 316),

@@ -44,6 +44,7 @@ internal class JjEndFrames {
     companion object {
         const val INTERVAL_MS = 200L
         private const val WINDOW_MS = 3_000L
+        private const val LATE_PAYOUT_MS = 10_000L
         private const val MAX_FRAMES = 16
         private const val OCR_CANDIDATES = 5
     }
@@ -104,7 +105,10 @@ internal class JjEndFrames {
         }
         for (side in zeros) zeroSeats += if (side == DdzSide.Left) DdzSeat.Left else DdzSeat.Right
         if (started == null) started = at
-        if (samplingFinished(at) || frames.size >= MAX_FRAMES) return false
+        // 王炸特效能占满整个取样窗口,积分在它之后才亮出来(12-26 真机):窗口过了也收下第一张有积分的。
+        // 再晚就可能是暂停期间下一手的积分
+        val latePayout = hint && preferred == null && !dealVisible && started?.let { at - it <= LATE_PAYOUT_MS } == true
+        if (samplingFinished(at) && !latePayout || frames.size >= MAX_FRAMES) return false
         if (lastAt?.let { at - it < INTERVAL_MS } == true && !(hint && preferred == null)) return false
         if (jpeg != null) {
             frames += jpeg

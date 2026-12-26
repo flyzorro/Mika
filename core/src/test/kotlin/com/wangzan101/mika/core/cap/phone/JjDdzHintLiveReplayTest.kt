@@ -154,9 +154,12 @@ class JjDdzHintLiveReplayTest {
 
     /** 真机 2026-12-25 自动出牌实录:左家出大王,游戏替我过牌,右家不出,左家再领出。
      *  编号重复的帧当时没存图:牌取服务器日志,像素沿用画面相同的前一帧。 */
-    private fun autoPassedBigJoker(name: String, landlord: DdzSeat, before: List<List<String>>, after: List<List<String>>) {
+    private fun autoPassedBigJoker(
+        name: String, landlord: DdzSeat, before: List<List<String>>, after: List<List<String>>, turn: DdzSeat = DdzSeat.Right,
+        myTurn: Boolean = true,
+    ) {
         val s = JjDdzTurn.Session("http://mac:3426", 1)
-        val tracker = DdzTracker(DdzSettlingPolicy.HUMAN).also { it.restore(landlord, emptyList(), before, DdzSeat.Right) }
+        val tracker = DdzTracker(DdzSettlingPolicy.HUMAN).also { it.restore(landlord, emptyList(), before, turn) }
         s.tracker = tracker
         replay(name).forEach { sample ->
             val table = JjCards.table(sample.cards, sample.frame.width)
@@ -164,7 +167,7 @@ class JjDdzHintLiveReplayTest {
         }
         assertEquals("trace=${tracker.trace}", null, tracker.broken)
         assertEquals("trace=${tracker.trace}", before + after, tracker.history)
-        assertTrue("trace=${tracker.trace}", tracker.ready())
+        assertEquals("trace=${tracker.trace}", myTurn, tracker.ready())
     }
 
     @Test fun nightTableCountsAreReadInEveryFrame() {
@@ -185,6 +188,18 @@ class JjDdzHintLiveReplayTest {
         "auto-pass-bj-fives", DdzSeat.Right,
         """76543 AKQJX - - 3334 - QQQ5 - - 66 99 - AA - - 88 XX 22 - - 9 2 - S - - 777 - - K - - J - - X J - A""".moves(),
         """2 B - - 55""".moves(),
+    )
+
+    @Test fun newLeadRightAfterTheBigJokerIsRecordedWhenMyPassIsNotShown() = autoPassedBigJoker(
+        "fast-pair-lead", DdzSeat.Right,
+        """5 X K A 2 - - 876543 - 987654 QJX987 - - 4 Q - K""".moves(),
+        """- B - - 33 -""".moves(), turn = DdzSeat.Me,
+    )
+
+    @Test fun twosUnderTheFlashAreRecordedFromTheNightTableCounts() = autoPassedBigJoker(
+        "flash-twos", DdzSeat.Right,
+        """X J K A 2 - S - B - - 3334 - - 55999 - - 88""".moves(),
+        """QQ AA - 22 - - 8""".moves(), myTurn = false,
     )
 
     private fun String.moves() = split(' ').map { move ->
