@@ -104,7 +104,9 @@ internal class JjEndFrames {
         }
         for (side in zeros) zeroSeats += if (side == DdzSide.Left) DdzSeat.Left else DdzSeat.Right
         if (started == null) started = at
-        if (samplingFinished(at) || frames.size >= MAX_FRAMES) return false
+        // 王炸特效能占满整个取样窗口,积分在它之后才亮出来(12-26 真机):窗口过了也收下第一张有积分的
+        val latePayout = hint && preferred == null && !dealVisible
+        if (samplingFinished(at) && !latePayout || frames.size >= MAX_FRAMES) return false
         if (lastAt?.let { at - it < INTERVAL_MS } == true && !(hint && preferred == null)) return false
         if (jpeg != null) {
             frames += jpeg
