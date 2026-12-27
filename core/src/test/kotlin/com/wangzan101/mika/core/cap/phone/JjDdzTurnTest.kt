@@ -232,6 +232,61 @@ class JjDdzTurnTest {
         assertTrue(!row.history_complete)
     }
 
+    /** 真机 12-27 第十二场第 2 局:「自动出牌中」盖住最后一张小王,时有时无、把握都不到 0.8,20 多秒后才亮积分。 */
+    private fun coveredLastCard(scores: List<Double?>) = runTest {
+        val dir = temp.newFolder("jjdump")
+        val lead = frame("lead")
+        val covered = frame("last_card_covered")
+        // 比赛里的积分画面没有「再来一局」,不会当成结算页
+        val again = frame("table_again")
+        val payout = RawFrame(again.width, again.height, JjDdzScreen.ROWS.associateWith { y ->
+            if (y == 925 || y == 1000) IntArray(again.width) else again.row(y)!!
+        })
+        assertEquals(DdzPhase.Other, JjDdzScreen.read(payout).phase)
+        assertTrue(JjDdzScreen.payoutVisible(payout))
+        val transition = RawFrame(2412, 1080, JjDdzScreen.ROWS.associateWith { IntArray(2412) })
+        val result = frame("final_page")
+        var playedAt = -1L
+        fun scene() = when (if (playedAt < 0) -1 else currentTime - playedAt) {
+            -1L -> lead
+            in 0L until 24_000L -> covered
+            in 24_000L until 27_000L -> payout
+            in 27_000L until 35_000L -> transition
+            else -> result
+        }
+        val game = object : Game(JjDdzScreen.PACKAGE, lead, dir) {
+            override suspend fun rawFrame(rows: List<Int>) = scene()
+            override suspend fun quickShot() = byteArrayOf(if (scene() === payout) 9 else 1)
+            override suspend fun quickTap(x: Int, y: Int): Boolean {
+                if (y == JjDdzScreen.TAP_Y && playedAt < 0) playedAt = currentTime
+                return super.quickTap(x, y)
+            }
+            override suspend fun readShotText(jpeg: ByteArray) =
+                if (jpeg.single().toInt() == 9) listOf(VisibleTextLine("+300", listOf(302, 588, 416, 672))) else emptyList()
+        }
+        PhoneDdzTurn.clock = { currentTime }
+        val ranks = listOf("SJ", "3", "3")
+        var before = 0
+        var during = 0
+        JjDdzTurn.detect = { _, _ ->
+            when {
+                playedAt < 0 -> hand(ranks, if (++before > 3) setOf(1, 2) else emptySet())
+                scene() === covered -> scores.getOrNull(during++ % scores.size)?.let { listOf(JjCard("SJ", 1116.0, 775.0, 1156.0, 963.0, it)) }.orEmpty()
+                else -> emptyList()
+            }
+        }
+        assertEquals("result", run(game, start.replace("\"auto\":true", "\"auto\":true,\"hands\":2")).text("state"))
+        val row = Json.decodeFromString<JjHandResult>(awaitHandLine(dir))
+        assertEquals("settlement_score", row.evidence)
+        assertEquals(300, row.score_change)
+        assertEquals(true, row.win)
+    }
+
+    @Test fun coveredLastCardNeverReadStillGetsItsScore() = coveredLastCard(listOf(null))
+
+    @Test fun flickeringLastCardIsNotANewDeal() = coveredLastCard(
+        listOf(0.55, null, 0.68, null, 0.79, null, null, null, 0.59, null, 0.5, null, 0.57, null, null, null, null, null, null))
+
     /** 真机 2026-12-25 第三场第 5 局:游戏替我出了大王和最后一张 5,傍晚牌桌的立牌没读出来,赢了却记成未知。 */
     @Test fun lastCardPlayedByTheGameWinsOnTheDuskTable() = runTest {
         val dusk = frame("dusk_last_card")
