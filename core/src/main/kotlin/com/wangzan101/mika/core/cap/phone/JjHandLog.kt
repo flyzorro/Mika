@@ -51,6 +51,8 @@ internal class JjEndFrames {
 
     private val frames = mutableListOf<ByteArray>()
     private var started: Long? = null
+    /** 收尾窗口里最后一次看到计时器:还有人在出牌,这一手没打完。 */
+    private var lastTurnAt: Long? = null
     private var lastAt: Long? = null
     private var dealVisible = false
     private var preferred: ByteArray? = null
@@ -71,6 +73,7 @@ internal class JjEndFrames {
         zeroSeats.clear()
         preferred = null
         started = null
+        lastTurnAt = null
         lastAt = null
         dealVisible = false
     }
@@ -105,9 +108,12 @@ internal class JjEndFrames {
         }
         for (side in zeros) zeroSeats += if (side == DdzSide.Left) DdzSeat.Left else DdzSeat.Right
         if (started == null) started = at
+        // 最后一张牌被「自动出牌中」盖住也像手牌空了,牌局还能再打 20 多秒(12-27 真机)
+        val inTime = (lastTurnAt ?: started)?.let { at - it <= LATE_PAYOUT_MS } == true
+        if (view.turn != null && inTime) lastTurnAt = at
         // 王炸特效能占满整个取样窗口,积分在它之后才亮出来(12-26 真机):窗口过了也收下第一张有积分的。
         // 再晚就可能是暂停期间下一手的积分
-        val latePayout = hint && preferred == null && !dealVisible && started?.let { at - it <= LATE_PAYOUT_MS } == true
+        val latePayout = hint && preferred == null && !dealVisible && inTime
         if (samplingFinished(at) && !latePayout || frames.size >= MAX_FRAMES) return false
         if (lastAt?.let { at - it < INTERVAL_MS } == true && !(hint && preferred == null)) return false
         if (jpeg != null) {

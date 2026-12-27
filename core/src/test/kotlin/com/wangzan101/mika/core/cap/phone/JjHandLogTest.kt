@@ -34,6 +34,28 @@ class JjHandLogTest {
         assertFalse(paused.observe(score, other, null, 10_001, true, shot))
     }
 
+    @Test fun scoreAfterTheCoveredLastCardIsStillSampled() {
+        // 12-27 16:54:58 真机:只剩一张小王时游戏自动出牌,「自动出牌中」盖住它,看着像手牌空了;
+        // 牌局又打了 20 多秒,积分才亮出来
+        val covered = frame("last_card_covered")
+        val view = JjDdzScreen.read(covered)
+        assertEquals(DdzPhase.Other, view.phase)
+        assertEquals(DdzSeat.Right, view.turn)
+        val ending = JjEndFrames()
+        for (at in 0L..23_000L step 600) ending.observe(covered, view, JjDdzScreen.counts(covered), at, true, byteArrayOf(1))
+        val shot = byteArrayOf(9)
+        assertTrue(ending.observe(frame("table_again"), JjView(DdzPhase.Other, emptyList(), null), null, 24_000, true, shot))
+        assertSame(shot, ending.candidates().first())
+
+        // 最后一次看到计时器之后太久,仍然可能是后面一手的积分
+        val paused = JjEndFrames()
+        for (at in 0L..23_000L step 600) paused.observe(covered, view, JjDdzScreen.counts(covered), at, true, byteArrayOf(1))
+        assertFalse(paused.observe(frame("table_again"), JjView(DdzPhase.Other, emptyList(), null), null, 34_000, true, shot))
+        // 暂停后先看到的是后面一手的计时器,也不能接着算
+        paused.observe(covered, view, JjDdzScreen.counts(covered), 60_000, true, byteArrayOf(1))
+        assertFalse(paused.observe(frame("table_again"), JjView(DdzPhase.Other, emptyList(), null), null, 61_000, true, shot))
+    }
+
     @Test fun archivedSeaPayoutOverridesTrackerAndReadsDecimalMultiplier() {
         // jj-ddz-rec1/f0097.png. Exclude rank, the other seats and the unsigned balance.
         val payout = listOf(line("-450", 302, 588, 416, 672), line("+900", 621, 225, 734, 316),
