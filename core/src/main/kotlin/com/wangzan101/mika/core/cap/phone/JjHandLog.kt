@@ -54,7 +54,6 @@ internal class JjEndFrames {
     /** 收尾窗口里最后一次看到计时器:还有人在出牌,这一手没打完。 */
     private var lastTurnAt: Long? = null
     private var lastAt: Long? = null
-    private var dealVisible = false
     private var preferred: ByteArray? = null
     private var resultPage: ByteArray? = null
     private val zeroSeats = mutableSetOf<DdzSeat>()
@@ -75,10 +74,9 @@ internal class JjEndFrames {
         started = null
         lastTurnAt = null
         lastAt = null
-        dealVisible = false
     }
 
-    @Synchronized fun samplingFinished(now: Long) = dealVisible || sawResult || started?.let { now - it > WINDOW_MS } == true
+    @Synchronized fun samplingFinished(now: Long) = sawResult || started?.let { now - it > WINDOW_MS } == true
 
     /** Return whether this observation needs a JPEG. A probe checks eligibility before encoding;
      * normal polls and completed captures supply their existing bytes. */
@@ -95,16 +93,12 @@ internal class JjEndFrames {
             return resultPage == null
         }
         if (sawResult) return false
-        if (view.phase != DdzPhase.Other || dealVisible) return false
+        if (view.phase != DdzPhase.Other) return false
         val zeros = counts.orEmpty().filterValues { it == 0 }.keys
         val hint = view.turn == null && JjDdzScreen.payoutVisible(frame)
         if (zeros.isEmpty() && !hint) {
-            if (JjDdzScreen.handAtBottom(frame) && !empty) {
-                // Keep the previous window until the game loop identifies the deal or resumes it.
-                dealVisible = started != null
-                return false
-            }
-            if (view.turn != null && !empty) return false
+            // 被盖住的最后一张会时有时无,看到手牌不等于发了新牌(12-27 真机);真发新牌时 newHand 会换一份记录
+            if (!empty && (view.turn != null || JjDdzScreen.handAtBottom(frame))) return false
         }
         for (side in zeros) zeroSeats += if (side == DdzSide.Left) DdzSeat.Left else DdzSeat.Right
         if (started == null) started = at
@@ -113,7 +107,7 @@ internal class JjEndFrames {
         if (view.turn != null && inTime) lastTurnAt = at
         // 王炸特效能占满整个取样窗口,积分在它之后才亮出来(12-26 真机):窗口过了也收下第一张有积分的。
         // 再晚就可能是暂停期间下一手的积分
-        val latePayout = hint && preferred == null && !dealVisible && inTime
+        val latePayout = hint && preferred == null && inTime
         if (samplingFinished(at) && !latePayout || frames.size >= MAX_FRAMES) return false
         if (lastAt?.let { at - it < INTERVAL_MS } == true && !(hint && preferred == null)) return false
         if (jpeg != null) {
