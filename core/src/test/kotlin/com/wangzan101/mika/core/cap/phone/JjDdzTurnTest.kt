@@ -811,13 +811,60 @@ class JjDdzTurnTest {
     @Test fun rejectsTheBombAfterTwoRoundsWithoutProgress() = runTest {
         val game = Game(JjDdzScreen.PACKAGE, frame("left_turn"))
         val log = captureLog {
-            assertEquals(DdzSessionReason.REJECTED_ACTION, followWithBomb(game, 0, 0).text("douzeroOff"))
+            // 没点成只是这一手不出,记牌没断,下一手接着问 DouZero
+            assertEquals(null, followWithBomb(game, 0, 0).text("douzeroOff"))
         }
 
         assertTrue(log, "select_failed" in log)
         val pass = JjDdzScreen.read(game.frame).buttons[0]
         assertEquals(listOf(0, 1, 2, 16, 9, 9, 10, 11, 12), handTappedIndices(game))
         assertEquals(pass.x to JjDdzScreen.TAP_Y, game.taps.last())
+    }
+
+    /** 点不起要出的牌,工具点了「不出」。之后游戏这边手里剩 [left],我出牌区是 [mine],两家都不出,又轮到我先出。返回每次问 DouZero 的历史。 */
+    private suspend fun afterRejectedPlay(left: List<String>, mine: List<JjCard>): Pair<ToolExecution, List<String>> {
+        val ranks = "2 A K K Q J 10 10 8 8 7 7 5 5 4 4 4".split(' ')
+        val right = listOf(card("Q", 1590.0, 272.0), card("Q", 1646.0, 272.0))
+        val rightPass = card("PASS", 1700.0, 200.0)
+        val leftPass = card("PASS", 650.0, 200.0)
+        val game = Game(JjDdzScreen.PACKAGE, frame("left_turn"))
+        val follow = frame("follow")
+        val rightTurn = frame("right_turn")
+        val lead = frame("lead")
+        var reads = 0
+        var after = 0
+        JjDdzTurn.detect = { _, _ ->
+            if (game.taps.none { it.second == JjDdzScreen.TAP_Y }) {
+                if (++reads == 2) game.frame = follow
+                if (reads > 30) null else hand(ranks) + right + leftPass
+            } else when (++after) {
+                in 1..3 -> { game.frame = rightTurn; hand(left) + mine + leftPass }
+                in 4..6 -> { game.frame = frame("left_turn"); hand(left) + mine + rightPass }
+                in 7..40 -> { game.frame = lead; hand(left) + mine + rightPass + leftPass }
+                else -> null
+            }
+        }
+        val asked = mutableListOf<String>()
+        PhoneDdzTurn.advise = { _, body -> asked += body; """{"play":["K","K"]}""" }
+        return run(game, start) to asked
+    }
+
+    @Test fun theModelKeepsPlayingAfterTheGamePlaysForMe() = runTest {
+        // 真机 2026-12-28 14:18:28:K K 只点起来一张,超时后托管替我出了 K K。以前记牌就此断掉,剩下 4 手按简单规则打输了
+        val left = "2 A Q J 10 10 8 8 7 7 5 5 4 4 4".split(' ')
+        val (result, asked) = afterRejectedPlay(left, listOf(card("K", 1100.0, 560.0), card("K", 1156.0, 560.0)))
+        assertEquals(null, result.text("douzeroOff"))
+        val history = Json.parseToJsonElement(asked.last()).jsonObject["history"].toString()
+        assertEquals("""[["Q","Q"],[],["K","K"],[],[]]""", history)
+    }
+
+    @Test fun aHandThatDoesNotAddUpStillStopsTheModel() = runTest {
+        // 少掉的 K 7 凑不成一手牌:不知道游戏替我出了什么,不能拿猜的历史去问
+        val left = "2 A K Q J 10 10 8 8 7 5 5 4 4 4".split(' ')
+        PhoneDdzTurn.clock = { testScheduler.currentTime }
+        val (result, asked) = afterRejectedPlay(left, emptyList())
+        assertEquals("history_not_ready", result.text("douzeroOff"))
+        assertEquals(1, asked.size)
     }
 
     private fun handTappedIndices(game: Game) = game.taps.filter { it.second == JjCards.HAND_TAP_Y }
@@ -905,7 +952,8 @@ class JjDdzTurnTest {
         JjDdzTurn.detect = { _, _ -> reads.removeFirstOrNull().also { game.frame = lead } }
         PhoneDdzTurn.advise = { _, _ -> """{"play":["3","6","2","2","2","2"]}""" }
 
-        assertEquals(DdzSessionReason.REJECTED_ACTION, run(game, start).text("douzeroOff"))
+        val log = captureLog { run(game, start) }
+        assertTrue(log, "select_failed" in log)
         assertTrue(game.taps.isNotEmpty())
         assertTrue(game.taps.none { it.second == JjDdzScreen.TAP_Y })
     }

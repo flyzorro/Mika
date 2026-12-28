@@ -225,14 +225,7 @@ internal object JjDdzHint : PhoneTool {
                     // 人已经出牌，但前一家还在读稳：保留证据，等 tracker 轮到我再记，不能判手牌漂移。
                     fun recordPending() {
                         val move = pendingMove ?: return
-                        val recorded = (move.since until activeTracker.history.size)
-                            .firstOrNull { activeTracker.confirmedSeats.getOrNull(it) == DdzSeat.Me }
-                        if (recorded != null) {
-                            if (activeTracker.history[recorded].sorted() != move.cards.sorted()) activeTracker.fail(DdzSessionReason.HAND_DRIFT)
-                        } else {
-                            if (!activeTracker.ready()) return
-                            activeTracker.mine(move.cards, move.hand)
-                        }
+                        if (!activeTracker.recordMine(move)) return
                         session.expectedHand = move.hand
                         session.acted = true
                         pendingMove = null
