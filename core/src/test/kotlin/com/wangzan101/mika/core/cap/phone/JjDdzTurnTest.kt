@@ -933,8 +933,49 @@ class JjDdzTurnTest {
                 else -> null
             }
         }
-        assertTrue(off != null)
+        assertEquals("history_not_ready", off)
         assertEquals(2, asked.size)
+    }
+
+    @Test fun anAutoPlayedPassAfterAHiddenRoundIsNotMyAnswer() = runTest {
+        // 托管替我不出,右家 6、左家不出、托管又不出,都藏在托管画面里。桌上的「不出」是第二次的,不能当成第一次的记
+        val auto = pairFrame("pair_autoplayed")
+        val follow = pairFrame("pair_follow", badges = false)
+        for ((size, badges) in listOf(1 to true, 2 to false)) {
+            val rightTurn = pairFrame("pair_autoplayed", badges = badges, autoPlay = false)
+            val leftTurn = pairFrame("left_turn", badges = false)
+            val pass = card("PASS", 1100.0, 560.0)
+            val nines = right(*Array(size) { "9" })
+            val (off, asked) = afterRejectedPair(size) { i ->
+                when {
+                    i < 3 -> auto to hand(pairHand) + pass
+                    i < 6 -> rightTurn to hand(pairHand) + pass + leftPass
+                    i < 9 -> leftTurn to hand(pairHand) + pass + nines
+                    i < 20 -> follow to hand(pairHand) + nines + leftPass
+                    else -> null
+                }
+            }
+            assertEquals(DdzSessionReason.REJECTED_ACTION, off)
+            assertEquals(2, asked.size)
+        }
+    }
+
+    @Test fun cardsHiddenFromTheHandAreNotRecordedAsPlayed() = runTest {
+        // 我点了「不出」,有几帧手里少认了 K K:桌上是「不出」,不能记成出了 K K。读全之后照常记不出,接着问 DouZero
+        val rightTurn = pairFrame("pair_autoplayed", autoPlay = false)
+        val leftTurn = pairFrame("left_turn", badges = false)
+        val follow = pairFrame("pair_follow", badges = false)
+        val pass = card("PASS", 1100.0, 560.0)
+        val (_, asked) = afterRejectedPair { i ->
+            when {
+                i < 3 -> rightTurn to hand(pairHand - "K" - "K") + pass + leftPass
+                i < 6 -> rightTurn to hand(pairHand) + pass + leftPass
+                i < 9 -> leftTurn to hand(pairHand) + pass + right("9", "9")
+                i < 20 -> follow to hand(pairHand) + right("9", "9") + leftPass
+                else -> null
+            }
+        }
+        assertEquals("""[$beforePair,[],["9","9"],[]]""", asked[2])
     }
 
     private fun handTappedIndices(game: Game) = game.taps.filter { it.second == JjCards.HAND_TAP_Y }

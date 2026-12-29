@@ -590,7 +590,8 @@ internal object JjDdzTurn {
             expireOpponentDeckRetries = settleExpired,
             opponentPlayedAfterMine = opponentPlayedAfterMine,
             jjCounts = counts.takeUnless { table.handUnsure },
-            canRecordMyPass = { cards -> table.mine == DdzSeen.Pass || s.mustPass(table, cards) },
+            // 没点成的那一手只由 playedForMe 记:桌上的「不出」可能是托管后来又过的一轮
+            canRecordMyPass = { cards -> s.unplayed == null && (table.mine == DdzSeen.Pass || s.mustPass(table, cards)) },
             observedMove = observedMove,
         )
         // 刚读定炸前那一家的不出，队头才轮到炸家。这一帧可能是新领出的最后一帧。
@@ -856,10 +857,7 @@ internal object JjDdzTurn {
             return true
         }
         // 没点成的那一手还没弄清出了什么,又轮到我跟牌:中间可能漏了整整一轮
-        s.unplayed?.let { (_, since) ->
-            if (DdzSeat.Me in tracker.confirmedSeats.drop(since)) s.unplayed = null
-            else if (view.phase == DdzPhase.Follow) tracker.fail(DdzSessionReason.REJECTED_ACTION)
-        }
+        if (s.unplayed != null && view.phase == DdzPhase.Follow) tracker.fail(DdzSessionReason.REJECTED_ACTION)
         if (view.onlyPass) {
             // 别家的牌还没读稳就记「我不出」,记牌会以为还没轮到我而断掉(真机第二手:not_my_turn);先等一会儿
             if (tracker.broken == null && !tracker.ready() && !settling(s, decisionAt)) return false
