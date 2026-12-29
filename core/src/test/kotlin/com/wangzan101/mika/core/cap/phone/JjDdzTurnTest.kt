@@ -821,50 +821,120 @@ class JjDdzTurnTest {
         assertEquals(pass.x to JjDdzScreen.TAP_Y, game.taps.last())
     }
 
-    /** 点不起要出的牌,工具点了「不出」。之后游戏这边手里剩 [left],我出牌区是 [mine],两家都不出,又轮到我先出。返回每次问 DouZero 的历史。 */
-    private suspend fun afterRejectedPlay(left: List<String>, mine: List<JjCard>): Pair<ToolExecution, List<String>> {
-        val ranks = "2 A K K Q J 10 10 8 8 7 7 5 5 4 4 4".split(' ')
-        val right = listOf(card("Q", 1590.0, 272.0), card("Q", 1646.0, 272.0))
-        val rightPass = card("PASS", 1700.0, 200.0)
-        val leftPass = card("PASS", 650.0, 200.0)
-        val game = Game(JjDdzScreen.PACKAGE, frame("left_turn"))
-        val follow = frame("follow")
-        val rightTurn = frame("right_turn")
-        val lead = frame("lead")
-        var reads = 0
-        var after = 0
+    /** 真机 2026-12-28 第三局的画面;[badges] 为假时抹掉两个立牌。 */
+    private fun pairFrame(name: String, badges: Boolean = true, autoPlay: Boolean = true): RawFrame {
+        fun load(n: String) = ImageIO.read(javaClass.getResourceAsStream("/ddz-jj/$n.jpg")!!)
+        val image = load(name)
+        // 点掉「取消托管」之后的样子:按钮那几行换成没有按钮的画面
+        if (!autoPlay) image.setRGB(0, 880, 2412, 140, load("pair_follow").getRGB(0, 880, 2412, 140, null, 0, 2412), 0, 2412)
+        if (!badges) for (x in listOf(220, 2030)) image.setRGB(x, 380, 190, 140, IntArray(190 * 140) { 0x808080 }, 0, 190)
+        return RawFrame(image.width, image.height, JjDdzScreen.ROWS.associateWith { image.getRGB(0, it, image.width, 1, null, 0, image.width) })
+    }
+
+    private val pairHand = "2 A K K Q J 10 10 8 8 7 7 5 5 4 4 4".split(' ')
+    private fun right(vararg ranks: String) = ranks.mapIndexed { i, r -> card(r, 1590.0 + i * 56, 272.0) }
+    private fun left(vararg ranks: String) = ranks.mapIndexed { i, r -> card(r, 650.0 + i * 56, 272.0) }
+    private fun mine(vararg ranks: String) = ranks.mapIndexed { i, r -> card(r, 1100.0 + i * 56, 560.0) }
+    private val rightPass = listOf(card("PASS", 1700.0, 200.0))
+    private val leftPass = listOf(card("PASS", 650.0, 200.0))
+
+    /**
+     * 3 3 / 10 10 / 我不出 / Q Q / 不出,DouZero 要出 K K,一张都点不起来,工具点了「不出」。
+     * [size] 为 1 时每家出的都是一张。之后每次认牌给 [after] 的画面。返回停用 DouZero 的原因和每次问它的历史。
+     */
+    private suspend fun afterRejectedPair(size: Int = 2, after: (Int) -> Pair<RawFrame, List<JjCard>>?): Pair<String?, List<String>> {
+        val leftTurn = pairFrame("left_turn", badges = false)
+        val rightTurn = pairFrame("pair_autoplayed", badges = false, autoPlay = false)
+        val follow = pairFrame("pair_follow", badges = false)
+        val game = Game(JjDdzScreen.PACKAGE, leftTurn)
+        val threes = right(*Array(size) { "3" })
+        val tens = left(*Array(size) { "10" })
+        val queens = right(*Array(size) { "Q" })
+        var step = 0
+        var taps = 0
         JjDdzTurn.detect = { _, _ ->
-            if (game.taps.none { it.second == JjDdzScreen.TAP_Y }) {
-                if (++reads == 2) game.frame = follow
-                if (reads > 30) null else hand(ranks) + right + leftPass
-            } else when (++after) {
-                in 1..3 -> { game.frame = rightTurn; hand(left) + mine + leftPass }
-                in 4..6 -> { game.frame = frame("left_turn"); hand(left) + mine + rightPass }
-                in 7..40 -> { game.frame = lead; hand(left) + mine + rightPass + leftPass }
+            val tapped = game.taps.count { it.second == JjDdzScreen.TAP_Y }
+            if (tapped != taps && taps < 2) { taps = tapped; step = 0 }
+            val i = step++
+            val next = when (taps) {
+                0 -> if (i < 3) leftTurn to hand(pairHand) + threes else follow to hand(pairHand) + threes + tens
+                1 -> when {
+                    i < 3 -> rightTurn to hand(pairHand) + tens + card("PASS", 1100.0, 560.0)
+                    i < 6 -> leftTurn to hand(pairHand) + queens + card("PASS", 1100.0, 560.0)
+                    i < 60 -> follow to hand(pairHand) + queens + leftPass
+                    else -> null
+                }
+                else -> after(i)
+            }
+            next?.also { game.frame = it.first }?.second
+        }
+        val asked = mutableListOf<String>()
+        PhoneDdzTurn.advise = { _, body ->
+            asked += Json.parseToJsonElement(body).jsonObject["history"].toString()
+            if (asked.size == 1) """{"play":[]}""" else """{"play":[${List(size) { "\"K\"" }.joinToString(",")}]}"""
+        }
+        return run(game, start).text("douzeroOff") to asked
+    }
+
+    private val beforePair = """["3","3"],["10","10"],[],["Q","Q"],[]"""
+
+    @Test fun theModelKeepsPlayingAfterTheGamePlaysForMe() = runTest {
+        // 真机 14:18:28:K K 只点起来一张,超时后托管替我出了 K K。以前记牌就此断掉,剩下 4 手按简单规则打输了
+        val left = pairHand - "K" - "K"
+        val auto = pairFrame("pair_autoplayed")
+        val rightTurn = pairFrame("pair_autoplayed", autoPlay = false)
+        val leftTurn = pairFrame("left_turn", badges = false)
+        val lead = pairFrame("lead", badges = false)
+        assertEquals(mapOf(DdzSide.Left to 15, DdzSide.Right to 16), JjDdzScreen.counts(rightTurn))
+        val (off, asked) = afterRejectedPair { i ->
+            when {
+                i < 2 -> auto to hand(left) + mine("K", "K")
+                i < 5 -> rightTurn to hand(left) + mine("K", "K") + leftPass
+                i < 8 -> leftTurn to hand(left) + mine("K", "K") + rightPass
+                i < 14 -> lead to hand(left) + mine("K", "K") + rightPass + leftPass
                 else -> null
             }
         }
-        val asked = mutableListOf<String>()
-        PhoneDdzTurn.advise = { _, body -> asked += body; """{"play":["K","K"]}""" }
-        return run(game, start) to asked
+        assertEquals(null, off)
+        assertEquals("[$beforePair]", asked[1])
+        assertEquals("""[$beforePair,["K","K"],[],[]]""", asked[2])
     }
 
-    @Test fun theModelKeepsPlayingAfterTheGamePlaysForMe() = runTest {
-        // 真机 2026-12-28 14:18:28:K K 只点起来一张,超时后托管替我出了 K K。以前记牌就此断掉,剩下 4 手按简单规则打输了
-        val left = "2 A Q J 10 10 8 8 7 7 5 5 4 4 4".split(' ')
-        val (result, asked) = afterRejectedPlay(left, listOf(card("K", 1100.0, 560.0), card("K", 1156.0, 560.0)))
-        assertEquals(null, result.text("douzeroOff"))
-        val history = Json.parseToJsonElement(asked.last()).jsonObject["history"].toString()
-        assertEquals("""[["Q","Q"],[],["K","K"],[],[]]""", history)
+    @Test fun aRoundMissedAfterARejectedPlayStopsTheModel() = runTest {
+        // 我不出、右家 6 6、左家 9 9 都在两次截图之间:再轮到我时手牌没变,旧历史看着像对的
+        val follow = pairFrame("pair_follow", badges = false)
+        val (off, asked) = afterRejectedPair { i -> (follow to hand(pairHand) + right("6", "6") + left("9", "9")).takeIf { i < 20 } }
+        assertEquals(DdzSessionReason.REJECTED_ACTION, off)
+        assertEquals(2, asked.size)
     }
 
-    @Test fun aHandThatDoesNotAddUpStillStopsTheModel() = runTest {
-        // 少掉的 K 7 凑不成一手牌:不知道游戏替我出了什么,不能拿猜的历史去问
-        val left = "2 A K Q J 10 10 8 8 7 5 5 4 4 4".split(' ')
+    @Test fun aRoundHiddenByAutoPlayStopsTheModel() = runTest {
+        val auto = pairFrame("pair_autoplayed")
+        val follow = pairFrame("pair_follow", badges = false)
+        val (off, asked) = afterRejectedPair { i ->
+            ((if (i < 4) auto else follow) to hand(pairHand) + right("6", "6") + left("9", "9")).takeIf { i < 20 }
+        }
+        assertEquals(DdzSessionReason.REJECTED_ACTION, off)
+        assertEquals(2, asked.size)
+    }
+
+    @Test fun severalAutoPlayedTurnsAreNotRecordedAsOne() = runTest {
+        // 要压一张 Q 没点成。托管先替我不出,别家又出过牌,托管再出 2:立牌比已记的历史少,不能把 2 当成压 Q 的那一手
+        val left = pairHand - "2"
+        val auto = pairFrame("pair_autoplayed")
+        val rightTurn = pairFrame("pair_autoplayed", autoPlay = false)
+        val lead = pairFrame("lead", badges = false)
         PhoneDdzTurn.clock = { testScheduler.currentTime }
-        val (result, asked) = afterRejectedPlay(left, emptyList())
-        assertEquals("history_not_ready", result.text("douzeroOff"))
-        assertEquals(1, asked.size)
+        val (off, asked) = afterRejectedPair(size = 1) { i ->
+            when {
+                i < 3 -> auto to hand(left) + mine("2")
+                i < 6 -> rightTurn to hand(left) + mine("2") + leftPass
+                i < 60 -> lead to hand(left) + mine("2") + rightPass + leftPass
+                else -> null
+            }
+        }
+        assertTrue(off != null)
+        assertEquals(2, asked.size)
     }
 
     private fun handTappedIndices(game: Game) = game.taps.filter { it.second == JjCards.HAND_TAP_Y }

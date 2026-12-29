@@ -426,7 +426,7 @@ internal object JjDdzTurn {
             val tracker = s.tracker!!
             val decisionAt = PhoneDdzTurn.clock()
             val counts = if (tracker.landlord != null && tracker.broken == null) trackerCounts() else null
-            val forMe = playedForMe(s, table, view)
+            val forMe = playedForMe(s, table, view, counts)
             val recorded = recordForMe(s, forMe)
             observeFrame(s, table, view, decisionAt, counts, forMe.takeUnless { recorded })
             if (!recorded) recordForMe(s, forMe)
@@ -855,6 +855,11 @@ internal object JjDdzTurn {
             s.bidHand = table.handRanks.sorted()
             return true
         }
+        // 没点成的那一手还没弄清出了什么,又轮到我跟牌:中间可能漏了整整一轮
+        s.unplayed?.let { (_, since) ->
+            if (DdzSeat.Me in tracker.confirmedSeats.drop(since)) s.unplayed = null
+            else if (view.phase == DdzPhase.Follow) tracker.fail(DdzSessionReason.REJECTED_ACTION)
+        }
         if (view.onlyPass) {
             // 别家的牌还没读稳就记「我不出」,记牌会以为还没轮到我而断掉(真机第二手:not_my_turn);先等一会儿
             if (tracker.broken == null && !tracker.ready() && !settling(s, decisionAt)) return false
@@ -1077,16 +1082,22 @@ internal object JjDdzTurn {
     /**
      * 要出的牌没点成之后,这一手实际出了什么:按规则出的、点的「不出」,或者超时后游戏替我出的。
      * 真机 2026-12-28 14:18:28:K K 只点起来一张,托管替我出了 K K;以前记牌就此断掉,剩下的都按简单规则打。
-     * 还看不出来,或者少掉的牌凑不成一手时为 null。
+     * 托管时不记牌,可能一连替我出了几手。所以只认刚过了我这一手的画面:闹钟在别家,两个立牌都和已记的历史对得上,
+     * 桌上我出的牌就是手里少掉的。别的情况为 null,宁可这一局按规则打完,也不拿缺了几手的历史去问。
      */
-    private fun playedForMe(s: Session, table: JjTable, view: JjView): DdzTracker.ObservedMove? {
+    private fun playedForMe(s: Session, table: JjTable, view: JjView, counts: Map<DdzSide, Int>?): DdzTracker.ObservedMove? {
         val (before, since) = s.unplayed ?: return null
-        if (table.handUnsure) return null
+        val tracker = s.tracker ?: return null
+        if (table.handUnsure || view.turn != DdzSeat.Left && view.turn != DdzSeat.Right) return null
+        if (listOf(DdzSeat.Left, DdzSeat.Right).any { counts?.get(sideOf(it)) != tracker.remainingBeforePlay(it) }) return null
         val left = table.handRanks.toMutableList()
         val cards = before.filterNot { left.remove(it) }
         if (left.isNotEmpty()) return null
-        val seen = if (cards.isEmpty()) view.turn != DdzSeat.Me && table.mine == DdzSeen.Pass
-            else DdzSnapshotRecovery.classify(cards) != null
+        val seen = when (val mine = table.mine) {
+            DdzSeen.Pass -> cards.isEmpty()
+            is DdzSeen.Cards -> cards.isNotEmpty() && mine.ranks.sorted() == cards.sorted()
+            else -> false
+        }
         return DdzTracker.ObservedMove(cards, table.handRanks, since).takeIf { seen }
     }
 
