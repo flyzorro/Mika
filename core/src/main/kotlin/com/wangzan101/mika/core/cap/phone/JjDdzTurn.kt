@@ -151,6 +151,8 @@ internal object JjDdzTurn {
         var handsPlayed = 0
         /** 工具出完这一手后手里该剩的牌;下一手认到的不一样就是有张牌认错、点错了。 */
         var expectedHand: List<String>? = null
+        /** 要出的牌没点成时的手牌和已记手数:这一手最后出了什么,要看手牌少了哪几张(见 [playedForMe])。 */
+        var unplayed: Pair<List<String>, Int>? = null
         var bid = false
         /** 叫分时的手牌:都不叫游戏会重新发牌,再轮到叫分时手牌不一样就是新发的,要重新叫。 */
         var bidHand: List<String>? = null
@@ -424,7 +426,10 @@ internal object JjDdzTurn {
             val tracker = s.tracker!!
             val decisionAt = PhoneDdzTurn.clock()
             val counts = if (tracker.landlord != null && tracker.broken == null) trackerCounts() else null
-            observeFrame(s, table, view, decisionAt, counts)
+            val forMe = playedForMe(s, table, view, counts)
+            val recorded = recordForMe(s, forMe)
+            observeFrame(s, table, view, decisionAt, counts, forMe.takeUnless { recorded })
+            if (!recorded) recordForMe(s, forMe)
             if (view.phase.mine() && !s.acted) {
                 s.state = if (view.phase == DdzPhase.Call) DdzSessionState.Calling else DdzSessionState.Playing
                 if (decide(ctx, s, view, table, frame.width, decisionAt)) {
@@ -585,7 +590,8 @@ internal object JjDdzTurn {
             expireOpponentDeckRetries = settleExpired,
             opponentPlayedAfterMine = opponentPlayedAfterMine,
             jjCounts = counts.takeUnless { table.handUnsure },
-            canRecordMyPass = { cards -> table.mine == DdzSeen.Pass || s.mustPass(table, cards) },
+            // 没点成的那一手只由 playedForMe 记:桌上的「不出」可能是托管后来又过的一轮
+            canRecordMyPass = { cards -> s.unplayed == null && (table.mine == DdzSeen.Pass || s.mustPass(table, cards)) },
             observedMove = observedMove,
         )
         // 刚读定炸前那一家的不出，队头才轮到炸家。这一帧可能是新领出的最后一帧。
@@ -816,6 +822,7 @@ internal object JjDdzTurn {
         s.lordSeen = null
         s.lordFrames = 0
         s.expectedHand = null
+        s.unplayed = null
         s.bid = false
         s.bidHand = null
         s.settleSince = 0
@@ -849,6 +856,8 @@ internal object JjDdzTurn {
             s.bidHand = table.handRanks.sorted()
             return true
         }
+        // 没点成的那一手还没弄清出了什么,又轮到我跟牌:中间可能漏了整整一轮
+        if (s.unplayed != null && view.phase == DdzPhase.Follow) tracker.fail(DdzSessionReason.REJECTED_ACTION)
         if (view.onlyPass) {
             // 别家的牌还没读稳就记「我不出」,记牌会以为还没轮到我而断掉(真机第二手:not_my_turn);先等一会儿
             if (tracker.broken == null && !tracker.ready() && !settling(s, decisionAt)) return false
@@ -894,7 +903,8 @@ internal object JjDdzTurn {
         if (playX == null) {
             s.handLog?.failure("select_failed")
             trace(s, "select_failed want=$want")
-            tracker.fail(DdzSessionReason.REJECTED_ACTION)
+            s.unplayed = hand to tracker.history.size
+            s.expectedHand = hand
             return byRules(ctx, s, view, table, rejectedPlay = play)
         }
         if (!tap(ctx, s, playX, JjDdzScreen.TAP_Y)) {
@@ -1065,6 +1075,37 @@ internal object JjDdzTurn {
         for (r in hand) if (!removed.remove(r)) return null
         if (removed.groupingBy { it }.eachCount().any { (rank, n) -> n > DdzCards.copies(rank) }) return null
         return removed.takeIf { DdzSnapshotRecovery.classify(it) != null }
+    }
+
+    /**
+     * 要出的牌没点成之后,这一手实际出了什么:按规则出的、点的「不出」,或者超时后游戏替我出的。
+     * 真机 2026-12-28 14:18:28:K K 只点起来一张,托管替我出了 K K;以前记牌就此断掉,剩下的都按简单规则打。
+     * 托管时不记牌,可能一连替我出了几手。所以只认刚过了我这一手的画面:闹钟在别家,两个立牌都和已记的历史对得上,
+     * 桌上我出的牌就是手里少掉的。别的情况为 null,宁可这一局按规则打完,也不拿缺了几手的历史去问。
+     */
+    private fun playedForMe(s: Session, table: JjTable, view: JjView, counts: Map<DdzSide, Int>?): DdzTracker.ObservedMove? {
+        val (before, since) = s.unplayed ?: return null
+        val tracker = s.tracker ?: return null
+        if (table.handUnsure || view.turn != DdzSeat.Left && view.turn != DdzSeat.Right) return null
+        if (listOf(DdzSeat.Left, DdzSeat.Right).any { counts?.get(sideOf(it)) != tracker.remainingBeforePlay(it) }) return null
+        val left = table.handRanks.toMutableList()
+        val cards = before.filterNot { left.remove(it) }
+        if (left.isNotEmpty()) return null
+        val seen = when (val mine = table.mine) {
+            DdzSeen.Pass -> cards.isEmpty()
+            is DdzSeen.Cards -> cards.isNotEmpty() && mine.ranks.sorted() == cards.sorted()
+            else -> false
+        }
+        return DdzTracker.ObservedMove(cards, table.handRanks, since).takeIf { seen }
+    }
+
+    /** 记下 [move] 为 true;没有要记的,或者前一家还没读稳,为 false。 */
+    private fun recordForMe(s: Session, move: DdzTracker.ObservedMove?): Boolean {
+        if (move == null || s.tracker?.recordMine(move) != true) return false
+        trace(s, "recorded_for_me cards=${move.cards.joinToString(" ")} left=${move.hand.size}")
+        s.unplayed = null
+        s.expectedHand = move.hand
+        return true
     }
 
     /** 手里最小的一组对子或三张(序号);没有为 null。手牌从大到小排,从右往左找。 */

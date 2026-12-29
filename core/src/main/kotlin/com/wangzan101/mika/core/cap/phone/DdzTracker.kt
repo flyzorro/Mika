@@ -575,6 +575,18 @@ internal class DdzTracker(
         }
     }
 
+    /** 补记看到的我这一手。已经有记录就核对,对不上算手牌漂移;前一家还没读稳时返回 false,下一帧再来。 */
+    internal fun recordMine(move: ObservedMove): Boolean {
+        val recorded = (move.since until history.size).firstOrNull { confirmedSeats.getOrNull(it) == DdzSeat.Me }
+        if (recorded != null) {
+            if (history[recorded].sorted() != move.cards.sorted()) fail(DdzSessionReason.HAND_DRIFT)
+            return true
+        }
+        if (!ready()) return false
+        mine(move.cards, move.hand)
+        return true
+    }
+
     internal fun confirmRocketLead(table: JjTable, phase: DdzPhase): Boolean {
         if (phase != DdzPhase.Lead || table.handUnsure || table.handRanks.sorted() != handAfterRocket) return false
         handAfterRocket = null
