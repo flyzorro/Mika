@@ -93,6 +93,17 @@ class JjCardsTest {
         assertEquals(DdzSeen.Empty, t.right)
     }
 
+    @Test fun twoFullRowsAlmostTouchingBelongToBothOpponents() {
+        // 2026-12-29 15:50:59 真机:两家各摆满八张,中间只隔 132,十六张全算成左家的
+        val left = "Q J 10 9 8 7 6 5".split(' ')
+        val right = "10 9 8 7 6 5 4 3".split(' ')
+        val cards = left.mapIndexed { i, r -> card(r, 670.0 + i * 57.4, 270.0, 53.0) } +
+            right.mapIndexed { i, r -> card(r, 1236.0 + i * 57.4, 270.0, 53.0) }
+        val t = JjCards.table(cards, width)
+        assertEquals(DdzSeen.Cards(left), t.left)
+        assertEquals(DdzSeen.Cards(right), t.right)
+    }
+
     @Test fun theResultOverlayIsNotMyHand() {
         // 每手结算浮层里摆的各家剩牌:字矮(约 50–68)、上沿高(670 起),不是手牌
         val overlay = listOf(card("9", 770.0, 670.0, 68.0), card("8", 440.0, 730.0, 60.0)) +
