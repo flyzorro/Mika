@@ -124,7 +124,10 @@ internal object JjCards {
     /** 录屏里左家出的牌最左在 x≈600–700,右家的最右到 x≈1700–1800,翻底牌的动画只在 1000–1400 之间。 */
     private const val LEFT_EDGE = 1000.0
     private const val RIGHT_EDGE = 1400.0
-    /** 同一手牌相邻两张的点数框间距约 55,两家之间隔着 400 以上。 */
+    /** 左家一排从 x≈670 排起(满八张到 1105),右家一排到 x≈1673 为止(满八张从 1235 起)。 */
+    private const val LEFT_ROW_START = 750.0
+    private const val RIGHT_ROW_END = 1600.0
+    /** 同一手牌相邻两张的点数框间距约 55,两家之间一般隔着 400 以上。 */
     private const val GROUP_GAP = 150.0
     /** 低于这个分数的牌算认不准。 */
     const val SURE = 0.8
@@ -204,7 +207,12 @@ internal object JjCards {
         // 出牌区按挨着的牌分组:左家的牌从左边排起、伸过 [LEFT_EDGE],右家的排到 [RIGHT_EDGE] 外;
         // 整组都在中间的是叫完分翻底牌的动画(三张牌从中间飞到顶栏),不是谁出的牌
         val scale = width / BASE_WIDTH
-        val groups = groups(cards.filter { it.cy >= PLAY_Y0 && it.cy < MINE_Y0 }, GROUP_GAP * scale)
+        val groups = groups(cards.filter { it.cy >= PLAY_Y0 && it.cy < MINE_Y0 }, GROUP_GAP * scale).flatMap { g ->
+            // 两家各摆满一排八张时中间只隔 130 左右,会连成一组:一头在左家的起点、一头在右家的终点,就从正中分开
+            if (g.minOf { it.x0 } < LEFT_ROW_START * scale && g.maxOf { it.x1 } > RIGHT_ROW_END * scale) {
+                g.partition { it.cx < width / 2.0 }.toList()
+            } else listOf(g)
+        }
         val left = playOrder(groups.filter { g -> g.minOf { it.x0 } < LEFT_EDGE * scale }.flatMap(::dedupeRankLabels))
         val right = playOrder(groups.filter { g -> g.minOf { it.x0 } >= LEFT_EDGE * scale && g.maxOf { it.x1 } > RIGHT_EDGE * scale }.flatMap(::dedupeRankLabels))
         // 手牌的点数字高约 78(王的竖排字约 178),上沿平放 770、抬起 735;

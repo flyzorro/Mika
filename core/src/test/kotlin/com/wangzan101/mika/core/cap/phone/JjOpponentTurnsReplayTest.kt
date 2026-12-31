@@ -68,6 +68,29 @@ class JjOpponentTurnsReplayTest {
         return tracker
     }
 
+    @Test fun twoEightCardStraightsSideBySideKeepTheHistory() {
+        // 2026-12-29 15:50:57–15:51:07:两家的长顺子几乎挨着,原来在最后一帧判 missed_play
+        val before = "5/8/K/2//"
+        val tracker = DdzTracker(DdzSettlingPolicy.HUMAN).apply { restore(DdzSeat.Right, emptyList(), moves(before), DdzSeat.Right) }
+        val session = JjDdzTurn.Session("", 1).also { it.tracker = tracker }
+        val frames = javaClass.getResourceAsStream("/ddz-jj/two-eight-card-straights.tsv")!!.bufferedReader().use { it.readLines() }
+        var passed = false
+        for (line in frames.drop(1)) {
+            val (time, clock, left, right, boxes) = line.split('\t')
+            val turn = clock.takeUnless { it == "-" }?.let(DdzSeat::valueOf)
+            val phase = if (turn == DdzSeat.Me) DdzPhase.Follow else DdzPhase.Other
+            JjDdzTurn.observe(session, JjCards.table(JjCards.parse(boxes)!!, 2412), JjView(phase, emptyList(), turn),
+                counts = mapOf(DdzSide.Left to left.toInt(), DdzSide.Right to right.toInt()))
+            assertNull("time=$time trace=${tracker.trace}", tracker.broken)
+            if (!passed && tracker.ready()) {
+                tracker.mine(emptyList())
+                passed = true
+            }
+        }
+        assertEquals(moves("$before/10 9 8 7 6 5 4 3/Q J 10 9 8 7 6 5///5"), tracker.history)
+        assertTrue(tracker.ready())
+    }
+
     @Test fun leftAcesAndBothPassesSurviveTheClockGap() {
         val tracker = replay("124355", beforeAces, DdzSeat.Left)
         assertEquals(moves("$beforeAces/A A///4"), tracker.history)
